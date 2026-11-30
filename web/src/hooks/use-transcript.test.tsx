@@ -260,6 +260,30 @@ describe('useTranscript reconnection', () => {
     }
   })
 
+  it('reconnects while the transcript is not written yet', () => {
+    vi.useFakeTimers()
+    try {
+      renderHook(() => useTranscript('session-1'))
+      const socket = socketAt()
+
+      act(() =>
+        socket.message({
+          type: 'error',
+          message: 'no readable transcript for this session',
+          retry: true,
+        }),
+      )
+      act(() => socket.emit('close', {}))
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+
+      expect(FakeSocket.instances).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('stops after a fatal error frame', () => {
     vi.useFakeTimers()
     try {

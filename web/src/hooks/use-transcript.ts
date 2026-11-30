@@ -91,7 +91,6 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
       socketRef.current = socket
       socket.addEventListener('open', () => {
         opened = true
-        retries = 0
       })
       socket.addEventListener('message', (event) => {
         if (stopped) return
@@ -109,6 +108,7 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
         }
         if (frame.type === 'page') {
           liveRef.current = 0
+          retries = 0
           apply(() => ({
             records: frame.records,
             hasEarlier: frame.hasEarlier,
@@ -130,8 +130,14 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
           return
         }
         if (frame.type === 'error') {
-          fatalRef.current = true
           apply(() => ({ error: frame.message, loading: false }))
+          if (frame.retry === true) {
+            // A fresh session writes its transcript on the first message.
+            // Close so the reconnect loop tries again with backoff.
+            socket.close()
+            return
+          }
+          fatalRef.current = true
         }
       })
       socket.addEventListener('close', () => {

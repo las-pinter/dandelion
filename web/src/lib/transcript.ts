@@ -36,7 +36,7 @@ export type TranscriptFrame =
   | { type: 'appended'; records: TranscriptRecord[] }
   | { type: 'earlier'; records: TranscriptRecord[]; start: number; hasEarlier: boolean }
   | { type: 'subagents'; items: SubagentInfo[] }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; retry?: boolean }
 
 /** The socket URL for a session, or one of its subagents. */
 export function transcriptSocketUrl(sessionId: string, agent?: string | null): string {
