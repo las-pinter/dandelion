@@ -11,6 +11,7 @@
 mod backend;
 mod publisher;
 pub mod routes;
+mod spawn;
 mod ws;
 
 pub use backend::spawn_backend_retry;
@@ -18,12 +19,11 @@ pub use publisher::{spawn_publisher, spawn_publisher_with};
 pub use routes::router;
 
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
 
 use dandelion_terminals::{
     AttachMode, AttachOptions, AttachSession, BackendDescriptor, KeyName, ReadOptions, ScreenText,
-    SendOptions, SpawnSpec, TerminalBackend, TerminalError, TerminalFilter, TerminalId,
-    TerminalInfo, TerminalLifecycle, TerminalSize,
+    SendOptions, TerminalBackend, TerminalError, TerminalFilter, TerminalId, TerminalInfo,
+    TerminalSize,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -40,14 +40,6 @@ const ATTACH_SIZE: TerminalSize = TerminalSize {
     cols: 120,
     rows: 40,
 };
-/// How long to watch a new terminal before the spawn counts as started.
-///
-/// A command that dies at once (a typo, a shell function that is not defined)
-/// would otherwise vanish: the page lists live agents only, so the owner would
-/// see a successful request and no agent.
-const SPAWN_GRACE: Duration = Duration::from_millis(1500);
-/// The interval between checks while the grace period runs.
-const SPAWN_POLL: Duration = Duration::from_millis(50);
 
 /// What the terminal backend reports for the Agents page.
 #[derive(Debug, Clone, Serialize)]
@@ -371,14 +363,10 @@ impl Agents {
     /// and the backend's error when the spawn fails.
     pub async fn spawn(&self, request: &SpawnAgentRequest) -> Result<TerminalInfo, AgentsError> {
         let backend = self.backend().ok_or(AgentsError::Unavailable)?;
-        let mut spec =
-            SpawnSpec::new().argv([interactive_shell(), "-ic".to_owned(), request.line.clone()]);
-        spec.cwd.clone_from(&request.cwd);
-        if let Some(name) = &request.name {
-            spec.name = Some(name.clone());
-        }
-        let info = backend.spawn(&spec).await?;
-        watch_started(backend.as_ref(), info).await
+        let info = backend.spawn(&spawn::spec(request)).await?;
+        let info = spawn::watch_started(backend.as_ref(), info).await?;
+        spawn::place(backend.as_ref(), &info, request).await;
+        Ok(info)
     }
 
     /// Opens the observe attach session for one agent.
@@ -400,50 +388,6 @@ impl Agents {
         };
         Ok(backend.attach(&TerminalId::new(terminal), options).await?)
     }
-}
-
-/// Watches a new terminal long enough to catch a command that dies at once.
-///
-/// A reporting agent shows up within a fraction of a second; a failing command
-/// finishes shortly after it starts. Without the watch an immediate failure
-/// would vanish, because the page lists live agents only.
-async fn watch_started(
-    backend: &dyn TerminalBackend,
-    info: TerminalInfo,
-) -> Result<TerminalInfo, AgentsError> {
-    if !backend.reports_exit() {
-        return Ok(info);
-    }
-    let deadline = tokio::time::Instant::now() + SPAWN_GRACE;
-    loop {
-        match backend.get(&info.id).await {
-            Ok(after) if after.lifecycle == TerminalLifecycle::Finished => {
-                return Err(AgentsError::exited(after.exit_code));
-            }
-            // The polled terminal carries the agent kind the page needs.
-            Ok(after) if after.agent_kind.is_some() => return Ok(after),
-            Ok(_) => {}
-            Err(error) => {
-                tracing::debug!(%error, "spawn grace check failed");
-                return Ok(info);
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Ok(info);
-        }
-        tokio::time::sleep(SPAWN_POLL).await;
-    }
-}
-
-/// The owner's interactive shell, so a line sees their functions and aliases.
-///
-/// `SHELL` is read from the server's environment; a missing one falls back to
-/// bash.
-fn interactive_shell() -> String {
-    std::env::var("SHELL")
-        .ok()
-        .filter(|shell| !shell.trim().is_empty())
-        .unwrap_or_else(|| "/bin/bash".to_owned())
 }
 
 fn blocked(error: TerminalError) -> AgentsError {

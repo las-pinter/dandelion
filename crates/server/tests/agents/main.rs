@@ -344,7 +344,8 @@ async fn a_bad_key_name_is_refused() {
 
 #[tokio::test]
 async fn spawn_returns_the_terminal_and_audits() {
-    let state = state_with(Agents::with_backend(FakeBackend::new(Behaviour::Normal))).await;
+    let backend = FakeBackend::new(Behaviour::Normal);
+    let state = state_with(Agents::with_backend(backend.clone())).await;
     let cookie = session_cookie(&state).await;
 
     let response = send(
@@ -365,6 +366,40 @@ async fn spawn_returns_the_terminal_and_audits() {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["id"], TERMINAL);
+    assert_eq!(
+        backend.recorded.lock().expect("recorded").placed,
+        vec![(TERMINAL.to_owned(), "worktree-shell".to_owned())],
+        "the new terminal is placed in the GUI layout under its tab name"
+    );
+    let (action, target, detail) = one_audit_row(&state).await;
+    assert_eq!(action, "agent.spawn");
+    assert_eq!(target, "terminal:new");
+    assert_eq!(detail["outcome"], "ok");
+}
+
+#[tokio::test]
+async fn a_failed_placement_does_not_fail_the_spawn() {
+    let state = state_with(Agents::with_backend(FakeBackend::new(
+        Behaviour::PlacementFails,
+    )))
+    .await;
+    let cookie = session_cookie(&state).await;
+
+    let response = send(
+        &state,
+        Method::POST,
+        "/api/agents/spawn",
+        Some(&json!({
+            "line": "claude",
+            "cwd": "/home/dev/worktree",
+        })),
+        Some(&cookie),
+        Some(ORIGIN),
+    )
+    .await;
+    let status = response.status();
+
+    assert_eq!(status, StatusCode::OK);
     let (action, target, detail) = one_audit_row(&state).await;
     assert_eq!(action, "agent.spawn");
     assert_eq!(target, "terminal:new");

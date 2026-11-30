@@ -66,7 +66,8 @@ open at once.
 The Agents page lists live agents from herdr-core (classic herdr is the
 fallback), shows each one's state and blocked reason, streams its pane over a
 dedicated socket, and sends a prompt, approves or denies a waiting prompt,
-interrupts, kills, or starts a new agent in a working directory.
+interrupts, kills, or starts a new agent in a working directory. A spawned
+agent is also placed in herdr-app's layout, so its GUI shows the terminal.
 
 A selected agent is one chat surface: the transcript as history, the live
 terminal strip where the turn happens, and the prompt at the bottom. The strip

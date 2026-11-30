@@ -135,6 +135,8 @@ pub enum Behaviour {
     ReportsLate,
     /// Live without an agent kind, so the grace deadline expires.
     StaysLive,
+    /// Placement in the GUI layout fails, but the spawn must still succeed.
+    PlacementFails,
 }
 
 #[derive(Debug, Default)]
@@ -145,6 +147,8 @@ pub struct Recorded {
     pub interrupted: Vec<String>,
     pub killed: Vec<String>,
     pub attach: Option<AttachOptions>,
+    /// Placement calls as `(terminal, tab_name)`.
+    pub placed: Vec<(String, String)>,
 }
 
 /// The test-facing half of an attach session.
@@ -324,7 +328,8 @@ impl TerminalBackend for FakeBackend {
             | Behaviour::Blocked
             | Behaviour::Exits
             | Behaviour::ReportsLate
-            | Behaviour::StaysLive => {}
+            | Behaviour::StaysLive
+            | Behaviour::PlacementFails => {}
         }
         let mut recorded = self.recorded.lock().expect("recorded");
         recorded.texts.push((id.to_string(), text.to_owned()));
@@ -381,6 +386,22 @@ impl TerminalBackend for FakeBackend {
             Behaviour::ReportsLate | Behaviour::StaysLive => Self::live_without_agent(),
             _ => Self::terminal(),
         })
+    }
+
+    async fn place_in_layout(
+        &self,
+        terminal: &TerminalInfo,
+        tab_name: &str,
+    ) -> Result<(), TerminalError> {
+        self.recorded
+            .lock()
+            .expect("recorded")
+            .placed
+            .push((terminal.id.to_string(), tab_name.to_owned()));
+        if self.behaviour == Behaviour::PlacementFails {
+            return Err(TerminalError::Unavailable("no layout".to_owned()));
+        }
+        Ok(())
     }
 
     async fn attach(
