@@ -372,6 +372,99 @@ async fn spawn_returns_the_terminal_and_audits() {
 }
 
 #[tokio::test]
+async fn a_command_that_exits_at_once_is_an_error() {
+    let state = state_with(Agents::with_backend(FakeBackend::new(Behaviour::Exits))).await;
+    let cookie = session_cookie(&state).await;
+
+    let response = send(
+        &state,
+        Method::POST,
+        "/api/agents/spawn",
+        Some(&json!({
+            "line": "claude",
+            "cwd": "/home/dev/worktree",
+        })),
+        Some(&cookie),
+        Some(ORIGIN),
+    )
+    .await;
+    let status = response.status();
+    let body = json_body(response).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"], "exited");
+    let (action, target, detail) = one_audit_row(&state).await;
+    assert_eq!(action, "agent.spawn");
+    assert_eq!(target, "terminal:new");
+    assert_eq!(detail["outcome"], "exited");
+}
+
+#[tokio::test]
+async fn a_spawn_that_reports_late_is_a_success() {
+    let state = state_with(Agents::with_backend(FakeBackend::new(
+        Behaviour::ReportsLate,
+    )))
+    .await;
+    let cookie = session_cookie(&state).await;
+
+    let response = send(
+        &state,
+        Method::POST,
+        "/api/agents/spawn",
+        Some(&json!({
+            "line": "claude",
+            "cwd": "/home/dev/worktree",
+        })),
+        Some(&cookie),
+        Some(ORIGIN),
+    )
+    .await;
+    let status = response.status();
+    let body = json_body(response).await;
+
+    assert_eq!(status, StatusCode::OK);
+    // The polled terminal, not the pre-poll one, is returned.
+    assert_eq!(body["agent_kind"], "claude-code");
+    let (action, target, detail) = one_audit_row(&state).await;
+    assert_eq!(action, "agent.spawn");
+    assert_eq!(target, "terminal:new");
+    assert_eq!(detail["outcome"], "ok");
+}
+
+#[tokio::test]
+async fn a_spawn_that_stays_live_is_a_success() {
+    let backend = FakeBackend::new(Behaviour::StaysLive);
+    let state = state_with(Agents::with_backend(backend.clone())).await;
+    let cookie = session_cookie(&state).await;
+
+    let response = send(
+        &state,
+        Method::POST,
+        "/api/agents/spawn",
+        Some(&json!({
+            "line": "claude",
+            "cwd": "/home/dev/worktree",
+        })),
+        Some(&cookie),
+        Some(ORIGIN),
+    )
+    .await;
+    let status = response.status();
+    let body = json_body(response).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], TERMINAL);
+    assert!(
+        backend.get_calls() >= 2,
+        "the grace poll must keep watching a live terminal"
+    );
+    let (action, target, detail) = one_audit_row(&state).await;
+    assert_eq!(action, "agent.spawn");
+    assert_eq!(target, "terminal:new");
+    assert_eq!(detail["outcome"], "ok");
+}
+
+#[tokio::test]
 async fn the_screen_is_served() {
     let state = state_with(Agents::with_backend(FakeBackend::new(Behaviour::Normal))).await;
     let cookie = session_cookie(&state).await;

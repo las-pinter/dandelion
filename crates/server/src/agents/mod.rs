@@ -18,11 +18,12 @@ pub use publisher::{spawn_publisher, spawn_publisher_with};
 pub use routes::router;
 
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use dandelion_terminals::{
     AttachMode, AttachOptions, AttachSession, BackendDescriptor, KeyName, ReadOptions, ScreenText,
     SendOptions, SpawnSpec, TerminalBackend, TerminalError, TerminalFilter, TerminalId,
-    TerminalInfo, TerminalSize,
+    TerminalInfo, TerminalLifecycle, TerminalSize,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -39,6 +40,14 @@ const ATTACH_SIZE: TerminalSize = TerminalSize {
     cols: 120,
     rows: 40,
 };
+/// How long to watch a new terminal before the spawn counts as started.
+///
+/// A command that dies at once (a typo, a shell function that is not defined)
+/// would otherwise vanish: the page lists live agents only, so the owner would
+/// see a successful request and no agent.
+const SPAWN_GRACE: Duration = Duration::from_millis(1500);
+/// The interval between checks while the grace period runs.
+const SPAWN_POLL: Duration = Duration::from_millis(50);
 
 /// What the terminal backend reports for the Agents page.
 #[derive(Debug, Clone, Serialize)]
@@ -157,9 +166,28 @@ pub enum AgentsError {
     /// An action arrived that needs a person's eye first.
     #[error("the agent is waiting on a permission prompt")]
     Blocked,
+    /// The spawned command ended before it could run as an agent.
+    #[error("{message}")]
+    Exited {
+        /// The message shown to the caller.
+        message: String,
+    },
     /// The backend refused or failed.
     #[error(transparent)]
     Backend(#[from] TerminalError),
+}
+
+impl AgentsError {
+    /// A spawn that ended before the agent could run.
+    fn exited(code: Option<i32>) -> Self {
+        let message = match code {
+            Some(0) => "the command finished without starting an agent".to_owned(),
+            Some(127) => "the command was not found (exit code 127)".to_owned(),
+            Some(code) => format!("the command exited immediately with code {code}"),
+            None => "the command exited immediately".to_owned(),
+        };
+        Self::Exited { message }
+    }
 }
 
 /// The backend in force.
@@ -331,18 +359,26 @@ impl Agents {
 
     /// Starts an agent terminal in a directory.
     ///
+    /// The line runs through the owner's interactive, non-login shell, so a
+    /// function or alias from their rc files works the same here as in a
+    /// terminal window. An rc file that changes directory can move the command
+    /// away from `cwd`.
+    ///
     /// # Errors
     ///
-    /// Returns [`AgentsError::Unavailable`] without a backend and the
-    /// backend's error when the spawn fails.
+    /// Returns [`AgentsError::Unavailable`] without a backend,
+    /// [`AgentsError::Exited`] when the command ends before the grace period,
+    /// and the backend's error when the spawn fails.
     pub async fn spawn(&self, request: &SpawnAgentRequest) -> Result<TerminalInfo, AgentsError> {
         let backend = self.backend().ok_or(AgentsError::Unavailable)?;
-        let mut spec = SpawnSpec::new().line(request.line.clone());
+        let mut spec =
+            SpawnSpec::new().argv([interactive_shell(), "-ic".to_owned(), request.line.clone()]);
         spec.cwd.clone_from(&request.cwd);
         if let Some(name) = &request.name {
             spec.name = Some(name.clone());
         }
-        Ok(backend.spawn(&spec).await?)
+        let info = backend.spawn(&spec).await?;
+        watch_started(backend.as_ref(), info).await
     }
 
     /// Opens the observe attach session for one agent.
@@ -364,6 +400,50 @@ impl Agents {
         };
         Ok(backend.attach(&TerminalId::new(terminal), options).await?)
     }
+}
+
+/// Watches a new terminal long enough to catch a command that dies at once.
+///
+/// A reporting agent shows up within a fraction of a second; a failing command
+/// finishes shortly after it starts. Without the watch an immediate failure
+/// would vanish, because the page lists live agents only.
+async fn watch_started(
+    backend: &dyn TerminalBackend,
+    info: TerminalInfo,
+) -> Result<TerminalInfo, AgentsError> {
+    if !backend.reports_exit() {
+        return Ok(info);
+    }
+    let deadline = tokio::time::Instant::now() + SPAWN_GRACE;
+    loop {
+        match backend.get(&info.id).await {
+            Ok(after) if after.lifecycle == TerminalLifecycle::Finished => {
+                return Err(AgentsError::exited(after.exit_code));
+            }
+            // The polled terminal carries the agent kind the page needs.
+            Ok(after) if after.agent_kind.is_some() => return Ok(after),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(%error, "spawn grace check failed");
+                return Ok(info);
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(info);
+        }
+        tokio::time::sleep(SPAWN_POLL).await;
+    }
+}
+
+/// The owner's interactive shell, so a line sees their functions and aliases.
+///
+/// `SHELL` is read from the server's environment; a missing one falls back to
+/// bash.
+fn interactive_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.trim().is_empty())
+        .unwrap_or_else(|| "/bin/bash".to_owned())
 }
 
 fn blocked(error: TerminalError) -> AgentsError {
@@ -391,6 +471,7 @@ pub(crate) fn error_code_and_status(error: &AgentsError) -> (&'static str, axum:
         | AgentsError::Backend(TerminalError::Blocked(_) | TerminalError::StatusMismatch(_)) => {
             ("agent_blocked", StatusCode::CONFLICT)
         }
+        AgentsError::Exited { .. } => ("exited", StatusCode::UNPROCESSABLE_ENTITY),
         AgentsError::Backend(TerminalError::ReadOnly(_) | TerminalError::Unsupported(_)) => {
             ("unsupported", StatusCode::CONFLICT)
         }

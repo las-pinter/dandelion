@@ -123,7 +123,7 @@ export function AgentsPage() {
 
       <Panel
         title="Start an agent"
-        description="Runs a command in a new terminal at the given directory, usually a worktree."
+        description="Runs a command in a new terminal at the given directory, in your shell."
       >
         <form
           className="flex flex-col gap-2 sm:flex-row sm:items-end"

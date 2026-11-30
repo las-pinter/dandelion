@@ -114,6 +114,7 @@ pub async fn action(
     responses(
         (status = 200, description = "The new terminal", body = TerminalInfo),
         (status = 409, description = "The backend refuses the spawn", body = ApiError),
+        (status = 422, description = "The command exited immediately", body = ApiError),
         (status = 502, description = "The backend failed", body = ApiError),
         (status = 503, description = "No backend is available", body = ApiError)
     )

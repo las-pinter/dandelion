@@ -41,6 +41,14 @@ pub trait TerminalBackend: Send + Sync {
     /// Returns [`TerminalError::NotFound`] when the terminal does not exist.
     async fn get(&self, id: &TerminalId) -> Result<TerminalInfo, TerminalError>;
 
+    /// Whether [`get`](Self::get) reports a terminal's finished state.
+    ///
+    /// A caller that watches a new terminal for an immediate exit needs this;
+    /// a backend that always reports its panes as live cannot answer.
+    fn reports_exit(&self) -> bool {
+        true
+    }
+
     /// Subscribes to changes.
     ///
     /// The first item is a resync snapshot, and another follows after the
