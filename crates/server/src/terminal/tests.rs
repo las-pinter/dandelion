@@ -36,14 +36,16 @@ fn an_attachment_holds_the_terminal_until_it_is_dropped() {
 }
 
 #[test]
-fn a_dropped_upgrade_callback_frees_the_terminal() {
+fn a_claim_owned_by_a_dropped_closure_is_released() {
     let terminals = Terminals::default();
     let id = open(&terminals);
     let terminal = terminals.get(id).expect("open terminal");
     let attachment = terminal.try_attach().expect("a fresh terminal is free");
 
-    // A failed HTTP upgrade drops the `on_upgrade` callback without running
-    // it; the claim it owns must go with it.
+    // Drop semantics only: `upgrade` moves the claim into `on_upgrade`, and a
+    // failed HTTP upgrade drops that callback unrun. A real failed upgrade
+    // needs a connection that hyper abandons mid-handshake, which a test
+    // cannot produce deterministically.
     let callback = move || drop(attachment);
     drop(callback);
 
