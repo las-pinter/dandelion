@@ -1,7 +1,12 @@
 //! Append-only audit log for control actions.
 //!
 //! Rows are never changed. The only deletion is the retention prune, which
-//! drops rows older than [`RETENTION_MS`].
+//! drops rows older than [`RETENTION_MS`]; migration 0007's triggers enforce
+//! both in the database.
+//!
+//! Auditing fails open by decision: callers log a failed write and carry on,
+//! so an unhealthy database (a full disk) does not take the controls away
+//! from the owner who needs them to fix it.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -120,29 +125,62 @@ fn now_millis() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{AuditEntry, AuditLog, RETENTION_MS};
+    use sqlx::SqlitePool;
+
+    use super::{AuditEntry, AuditLog, RETENTION_MS, now_millis};
+    use crate::storage::open_in_memory;
+
+    const MINUTE_MS: i64 = 60_000;
+
+    /// A log whose rows were written at the given ages before now.
+    async fn log_with_rows_aged(ages_ms: &[i64]) -> (AuditLog, SqlitePool) {
+        let pool = open_in_memory().await.expect("in-memory database");
+        let now = now_millis();
+        for age in ages_ms {
+            sqlx::query(
+                "INSERT INTO audit_log (occurred_at, actor, action, target)
+                 VALUES (?, 'test', 'test.mutate', 'thing')",
+            )
+            .bind(now - age)
+            .execute(&pool)
+            .await
+            .expect("seed row");
+        }
+        (AuditLog::new(pool.clone()), pool)
+    }
 
     #[tokio::test]
     async fn prune_drops_only_rows_past_a_year() {
-        let log = AuditLog::in_memory().await.expect("in-memory audit log");
-        log.record(AuditEntry {
-            actor: "test",
-            action: "test.mutate",
-            target: "thing",
-            detail: None,
-        })
-        .await
-        .expect("record");
-        let written = log.recent(1).await.expect("recent")[0].occurred_at_millis;
+        let (log, _) =
+            log_with_rows_aged(&[RETENTION_MS + MINUTE_MS, RETENTION_MS - MINUTE_MS, 0]).await;
 
-        assert_eq!(log.prune(written + RETENTION_MS).await.expect("prune"), 0);
-        assert_eq!(log.recent(10).await.expect("recent").len(), 1);
+        assert_eq!(log.prune(now_millis()).await.expect("prune"), 1);
+        assert_eq!(log.recent(10).await.expect("recent").len(), 2);
+    }
 
-        assert_eq!(
-            log.prune(written + RETENTION_MS + 1).await.expect("prune"),
-            1
+    #[tokio::test]
+    async fn a_row_is_never_changed() {
+        let (_, pool) = log_with_rows_aged(&[0]).await;
+
+        let result = sqlx::query("UPDATE audit_log SET actor = 'someone else'")
+            .execute(&pool)
+            .await;
+
+        assert!(result.is_err(), "the update must be refused");
+    }
+
+    #[tokio::test]
+    async fn a_row_inside_retention_cannot_be_deleted_even_by_a_forged_prune() {
+        let (log, pool) = log_with_rows_aged(&[RETENTION_MS - MINUTE_MS]).await;
+
+        assert!(
+            sqlx::query("DELETE FROM audit_log")
+                .execute(&pool)
+                .await
+                .is_err()
         );
-        assert_eq!(log.recent(10).await.expect("recent").len(), 0);
+        assert!(log.prune(now_millis() + 2 * RETENTION_MS).await.is_err());
+        assert_eq!(log.recent(10).await.expect("recent").len(), 1);
     }
 
     #[tokio::test]

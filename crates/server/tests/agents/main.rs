@@ -375,6 +375,11 @@ async fn spawn_returns_the_terminal_and_audits() {
     assert_eq!(action, "agent.spawn");
     assert_eq!(target, "terminal:new");
     assert_eq!(detail["outcome"], "ok");
+    assert_eq!(detail["program"], "claude");
+    assert!(
+        detail.get("line").is_none(),
+        "the typed line is never stored: {detail}"
+    );
 }
 
 #[tokio::test]

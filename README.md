@@ -57,9 +57,9 @@ The Terminal page opens a shell as the server account, one per terminal tab,
 rendered with xterm.js (loaded only when that page needs it). The shell runs on
 a real pseudo-terminal: raw bytes ride a dedicated WebSocket in binary frames,
 and resizes arrive as small JSON control frames. A shell lives only as long as
-its socket, so closing the tab, the browser, or the session ends it; opening
-and closing are audited, the typed input never is. At most eight shells may be
-open at once.
+its socket, so closing the tab, the browser, or the session ends it; opening,
+attaching, and closing are audited, the typed input never is. At most eight
+shells may be open at once.
 
 ### Agents
 
@@ -241,7 +241,11 @@ Dandelion is a remote root-capable shell, so the rules are strict:
   check on every WebSocket handshake.
 - Root actions only through the sudoers drop-in built from the allowlist.
 - Every control action writes exactly one audit row; typed prompts, keys, and
-  answers are never stored, and transcript content never leaves its file.
+  answers are never stored (an agent spawn records only the program name), and
+  transcript content never leaves its file. Database triggers refuse any change
+  to a row and any deletion inside the 365-day retention. Auditing fails open:
+  if a row cannot be written, the action still runs and the failure is logged,
+  so a full disk does not lock the owner out of the controls.
 - Documents render in an opaque-origin sandbox; a manifest is data, never
   code.
 

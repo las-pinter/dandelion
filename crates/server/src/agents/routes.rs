@@ -124,8 +124,10 @@ pub async fn spawn(
     Json(request): Json<SpawnAgentRequest>,
 ) -> Response {
     let result = state.agents.spawn(&request).await;
+    // Typed input is never stored: the row names the program, not its
+    // arguments, which may carry a prompt.
     let detail = json!({
-        "line": request.line,
+        "program": program_name(&request.line),
         "cwd": request.cwd,
         "outcome": outcome(&result),
     });
@@ -201,6 +203,71 @@ async fn record(state: &AppState, action: &str, target: &str, detail: serde_json
     }
 }
 
+/// Longest program name an audit row keeps.
+const MAX_PROGRAM_CHARS: usize = 64;
+
+/// The program a spawn line runs: its first shell word after any leading
+/// `NAME=value` assignments, which may carry a secret. A line whose quoting
+/// does not parse records nothing rather than a fragment of it.
+fn program_name(line: &str) -> String {
+    let Some(words) = shell_words(line) else {
+        return String::new();
+    };
+    words
+        .into_iter()
+        .find(|word| !is_assignment(word))
+        // An option is not a program, and `--token=…` may be a secret.
+        .filter(|word| !word.starts_with('-'))
+        .unwrap_or_default()
+        .chars()
+        .take(MAX_PROGRAM_CHARS)
+        .collect()
+}
+
+/// A shell `NAME=value` prefix word.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// Splits a line into words as POSIX sh would for quotes and backslashes
+/// (no expansion); `None` when a quote or a trailing backslash is unclosed.
+fn shell_words(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => words.extend(word.take()),
+            '\'' => {
+                let current = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        inner => current.push(inner),
+                    }
+                }
+            }
+            '"' => {
+                let current = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => current.push(chars.next()?),
+                        inner => current.push(inner),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_with(String::new).push(chars.next()?),
+            other => word.get_or_insert_with(String::new).push(other),
+        }
+    }
+    words.extend(word);
+    Some(words)
+}
+
 fn outcome<T>(result: &Result<T, AgentsError>) -> String {
     match result {
         Ok(_) => "ok".to_owned(),
@@ -211,4 +278,49 @@ fn outcome<T>(result: &Result<T, AgentsError>) -> String {
 fn agents_error_response(error: &AgentsError) -> Response {
     let (code, status) = error_code_and_status(error);
     error_response(status, code, &error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::program_name;
+
+    #[test]
+    fn the_spawn_row_keeps_only_the_program() {
+        assert_eq!(
+            program_name("claude-ds --resume abc 'fix the bug'"),
+            "claude-ds"
+        );
+        assert_eq!(program_name("  codex  "), "codex");
+        assert_eq!(program_name("API_KEY=secret FOO=1 claude -p hi"), "claude");
+        assert_eq!(program_name("API_KEY=secret"), "");
+        assert_eq!(program_name(""), "");
+        assert_eq!(program_name(&"x".repeat(200)).len(), 64);
+    }
+
+    #[test]
+    fn a_quoted_assignment_never_leaks_into_the_row() {
+        assert_eq!(program_name(r#"API_KEY="abc def" claude"#), "claude");
+        assert_eq!(
+            program_name("TOKEN='a b c' X=\"y\\\" z\" codex -p x"),
+            "codex"
+        );
+        assert_eq!(program_name(r"KEY=a\ b claude"), "claude");
+        assert_eq!(
+            program_name(r#"API_KEY="abc def claude"#),
+            "",
+            "unclosed quote"
+        );
+        assert_eq!(program_name(r"KEY=abc\"), "", "trailing backslash");
+    }
+
+    #[test]
+    fn a_word_with_an_equals_sign_that_is_not_an_assignment_is_the_program() {
+        assert_eq!(program_name("./run=fast --x"), "./run=fast");
+    }
+
+    #[test]
+    fn a_leading_option_is_not_recorded() {
+        assert_eq!(program_name("--token=abc claude"), "");
+        assert_eq!(program_name("KEY=1 -x"), "");
+    }
 }
