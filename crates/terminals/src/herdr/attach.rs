@@ -32,16 +32,19 @@ pub(crate) fn attach(
         AttachMode::Observe => "observe",
         AttachMode::Control => "control",
     };
+    let target = checked_target(id)?;
     let mut command = Command::new(binary);
     command
         .arg("terminal")
         .arg("session")
         .arg(mode)
-        .arg(id.as_str())
         .arg("--cols")
         .arg(options.size.cols.to_string())
         .arg("--rows")
         .arg(options.size.rows.to_string())
+        // The id comes from a URL; after `--` it can only be the target.
+        .arg("--")
+        .arg(target)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -71,6 +74,30 @@ pub(crate) fn attach(
         options.mode == AttachMode::Control,
     ));
     Ok(AttachSession::new(event_receiver, command_sender))
+}
+
+/// Longest terminal id passed to the bridge.
+const MAX_TARGET_LEN: usize = 128;
+
+/// The id as a bridge argument, or `NotFound` when no herdr terminal could
+/// have it: herdr ids are short ASCII such as `w1:p1`. A leading `-` is
+/// refused as well, so the id can never read as an option.
+fn checked_target(id: &TerminalId) -> Result<&str, TerminalError> {
+    let raw = id.as_str();
+    let well_formed = !raw.is_empty()
+        && raw.len() <= MAX_TARGET_LEN
+        && !raw.starts_with('-')
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'));
+    if well_formed {
+        Ok(raw)
+    } else {
+        Err(TerminalError::NotFound(format!(
+            "{} is not a herdr terminal id",
+            raw.escape_debug().take(MAX_TARGET_LEN).collect::<String>()
+        )))
+    }
 }
 
 async fn read_frames(
@@ -185,8 +212,55 @@ pub fn default_binary() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_stream_line;
+    use std::path::Path;
+
+    use super::{attach, checked_target, parse_stream_line};
+    use crate::error::TerminalError;
+    use crate::model::{AttachOptions, TerminalId};
     use crate::stream::AttachEvent;
+
+    #[test]
+    fn herdr_style_ids_pass_the_target_check() {
+        for id in ["w1:p1", "t7", "ws_2.pane-3"] {
+            assert_eq!(checked_target(&TerminalId::new(id)).expect(id), id);
+        }
+    }
+
+    #[test]
+    fn ids_that_could_read_as_options_or_text_are_refused() {
+        let long = "a".repeat(129);
+        for id in [
+            "",
+            "-x",
+            "--help",
+            "w1 p1",
+            "w1;rm",
+            "w1/p1",
+            "wé",
+            long.as_str(),
+        ] {
+            assert!(
+                matches!(
+                    checked_target(&TerminalId::new(id)),
+                    Err(TerminalError::NotFound(_))
+                ),
+                "{id:.20} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_id_never_starts_the_bridge() {
+        // A missing binary would fail as Unavailable; NotFound proves the id
+        // was refused before any spawn.
+        let result = attach(
+            Path::new("/nonexistent/herdr"),
+            &TerminalId::new("--help"),
+            AttachOptions::default(),
+        );
+
+        assert!(matches!(result, Err(TerminalError::NotFound(_))));
+    }
 
     #[test]
     fn frames_decode_their_base64_bytes() {
