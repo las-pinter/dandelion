@@ -26,7 +26,10 @@ pub use types::{
     SetupTokenRequest, TokenQuery,
 };
 
-use std::time::Duration;
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -74,15 +77,21 @@ pub(super) type ApiResult<T> = Result<T, Response>;
 /// tailscaled and local processes can reach it, and tailscaled sets the
 /// header for remote tailnet clients. The last hop is the one tailscaled
 /// wrote; earlier hops could be client-supplied.
+///
+/// The source keys the throttle and lands in audit rows, so only a parsed IP
+/// address (with or without a port) is kept; anything else from a local
+/// caller becomes `invalid` rather than storing caller-chosen text.
 pub(super) fn request_source(headers: &HeaderMap) -> String {
-    headers
+    let Some(hop) = headers
         .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("local")
-        .to_owned()
+        .map(|value| value.to_str().unwrap_or_default())
+        .map(|value| value.rsplit(',').next().unwrap_or_default().trim())
+    else {
+        return "local".to_owned();
+    };
+    hop.parse::<IpAddr>()
+        .or_else(|_| hop.parse::<SocketAddr>().map(|address| address.ip()))
+        .map_or_else(|_| "invalid".to_owned(), |ip| ip.to_string())
 }
 
 pub(super) async fn factor_state(state: &AppState) -> ApiResult<(bool, bool)> {
@@ -293,5 +302,29 @@ mod tests {
 
         assert_eq!(request_source(&headers), "100.64.0.1");
         assert_eq!(request_source(&HeaderMap::new()), "local");
+    }
+
+    fn source_of(value: &str) -> String {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_str(value).expect("header value"),
+        );
+        request_source(&headers)
+    }
+
+    #[test]
+    fn a_forwarded_address_keeps_only_its_ip() {
+        assert_eq!(source_of("fd7a:115c:a1e0::1"), "fd7a:115c:a1e0::1");
+        assert_eq!(source_of("100.64.0.1:51234"), "100.64.0.1");
+        assert_eq!(source_of("[fd7a:115c:a1e0::1]:443"), "fd7a:115c:a1e0::1");
+    }
+
+    #[test]
+    fn a_forwarded_value_that_is_not_an_address_is_not_stored() {
+        let long = "x".repeat(4_000);
+        for value in ["", "not-an-ip", "1.2.3.4; DROP", long.as_str()] {
+            assert_eq!(source_of(value), "invalid", "value: {value:.20}");
+        }
     }
 }

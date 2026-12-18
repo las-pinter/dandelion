@@ -221,6 +221,7 @@ async fn run_server(bind: BindAddr, data_dir: Option<PathBuf>) -> Result<()> {
         documents,
     );
     metrics::collector::spawn(state.clone());
+    dandelion_server::maintenance::spawn(state.clone());
     agents::spawn_publisher(state.clone());
     agents::spawn_backend_retry(state.clone());
     dandelion_server::claude::spawn_monitor(state.clone());

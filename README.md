@@ -183,7 +183,8 @@ The data directory is chosen in this order: `--data-dir`,
 `DANDELION_DATA_DIR`, `$XDG_DATA_HOME/dandelion`, then
 `~/.local/share/dandelion`. The directory the server creates is private
 (`0700`) and the SQLite database is `0600`; embedded migrations run on start,
-and control actions append to the `audit_log` table.
+and control actions append to the `audit_log` table. Audit rows are kept for
+365 days; an hourly pass deletes older ones.
 
 The app registers a lifecycle-only service worker, so it can be installed to a
 home screen; nothing is cached and no request is intercepted.
