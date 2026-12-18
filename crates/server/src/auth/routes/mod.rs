@@ -39,7 +39,11 @@ use axum::{
 };
 use uuid::Uuid;
 
-use crate::{audit::AuditEntry, auth::middleware::error_response, state::AppState};
+use crate::{
+    audit::AuditEntry,
+    auth::{middleware::error_response, rate_limit::Factor},
+    state::AppState,
+};
 
 /// Public auth routes: everything needed before a session exists.
 pub fn public() -> Router<AppState> {
@@ -132,18 +136,38 @@ pub(super) async fn throttle(state: &AppState, source: &str, now: i64) -> ApiRes
     Err(throttled(retry))
 }
 
+/// Refuses a password attempt while the password budget, shared by every
+/// source, is spent. The passkey routes never check it.
+pub(super) async fn throttle_password(state: &AppState, now: i64) -> ApiResult<()> {
+    let Some(retry) = state
+        .auth
+        .limiter()
+        .password_retry_after(now)
+        .await
+        .map_err(internal)?
+    else {
+        return Ok(());
+    };
+    tracing::warn!(
+        retry_secs = retry.as_secs(),
+        "password login refused: the shared password budget is spent"
+    );
+    Err(throttled(retry))
+}
+
 pub(super) async fn login_failed(
     state: &AppState,
     source: &str,
-    factor: &str,
+    factor: Factor,
     now: i64,
 ) -> ApiResult<()> {
     state
         .auth
         .limiter()
-        .record_failure(source, now)
+        .record_failure(source, factor, now)
         .await
         .map_err(internal)?;
+    let factor = factor.as_str();
     tracing::warn!(%source, factor, "failed login");
     audit(
         state,

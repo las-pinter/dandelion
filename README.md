@@ -192,11 +192,22 @@ home screen; nothing is cached and no request is intercepted.
 
 Dandelion is single-owner: one passkey plus an argon2id password, both set
 through a single-use setup link, and a 30-day sliding session in an HttpOnly
-`__Host-` cookie. The public routes are `/api/health`, `/api/openapi.json`,
-and the pre-session auth endpoints (`/api/auth/status`, setup, and login).
-Everything else, including `/api/auth/me` and logout, needs a session. Every
-failed login is rate-limited after five attempts in fifteen minutes and
-recorded in the audit log.
+`__Host-` cookie. Either credential signs in on its own; they are alternatives,
+not two factors. The passkey is the everyday login and the password is the
+recovery path for a browser or device without the passkey. The public routes
+are `/api/health`, `/api/openapi.json`, and the pre-session auth endpoints
+(`/api/auth/status`, setup, and login). Everything else, including
+`/api/auth/me` and logout, needs a session.
+
+Every failed login is recorded in the audit log and throttled twice over:
+
+- **Per source:** five failures in fifteen minutes start a backoff from one
+  minute, doubling up to fifteen minutes. This covers both credentials.
+- **Password, all sources together:** three wrong passwords in a day, from
+  any mix of addresses, start a backoff from fifteen minutes, doubling up to a
+  day. It blocks only the password; the passkey keeps working. While it lasts
+  even the correct password is refused, because the check runs before the
+  password is verified.
 
 - **First run or reset:** `dandelion serve` prints a setup link when no owner
   exists; with the installed service, read it from
