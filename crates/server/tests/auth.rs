@@ -365,6 +365,43 @@ async fn password_guesses_from_many_sources_share_one_budget() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_burst_of_wrong_passwords_cannot_exceed_the_budget() {
+    let state = test_state().await;
+    set_password(&state).await;
+
+    let attempts = (0..10).map(|_| wrong_password_from(&state, "100.64.0.9"));
+    let statuses: Vec<StatusCode> = futures_util::future::join_all(attempts)
+        .await
+        .iter()
+        .map(Response::status)
+        .collect();
+
+    let refused = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::UNAUTHORIZED)
+        .count();
+    let throttled = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    assert_eq!((refused, throttled), (3, 7), "statuses: {statuses:?}");
+}
+
+#[tokio::test]
+async fn a_password_attempt_that_cannot_enter_the_gate_is_told_to_retry() {
+    let state = test_state().await;
+    let _held = state.auth.password_gate().lock().await;
+    // Paused time jumps straight past the gate's wait once nothing else runs.
+    tokio::time::pause();
+
+    let response = wrong_password_from(&state, "100.64.0.9").await;
+
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+    assert_eq!(json_body(response).await["error"], "login_busy");
+}
+
 #[tokio::test]
 async fn a_spent_password_budget_leaves_the_passkey_route_open() {
     let state = test_state().await;

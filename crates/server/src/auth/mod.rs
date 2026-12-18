@@ -15,9 +15,11 @@ pub mod session;
 pub mod store;
 pub mod token;
 
+use std::sync::Arc;
+
 use sqlx::SqlitePool;
 use thiserror::Error;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, broadcast};
 use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
 
 use self::{
@@ -69,6 +71,7 @@ pub struct Auth {
     webauthn: Webauthn,
     ceremonies: CeremonyStore,
     limiter: RateLimiter,
+    password_gate: Arc<Mutex<()>>,
     revocations: broadcast::Sender<Revocation>,
 }
 
@@ -86,8 +89,18 @@ impl Auth {
             origin,
             webauthn,
             ceremonies: CeremonyStore::new(),
+            password_gate: Arc::new(Mutex::new(())),
             revocations,
         })
+    }
+
+    /// Serializes password attempts. A holder checks the throttle, verifies,
+    /// and records a failure before the next attempt starts, so a burst
+    /// cannot slip past the budget; it also keeps argon2 to one hash at a
+    /// time.
+    #[must_use]
+    pub fn password_gate(&self) -> &Mutex<()> {
+        &self.password_gate
     }
 
     /// The resolved public origin.

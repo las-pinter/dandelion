@@ -37,6 +37,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use tokio::sync::MutexGuard;
 use uuid::Uuid;
 
 use crate::{
@@ -136,6 +137,25 @@ pub(super) async fn throttle(state: &AppState, source: &str, now: i64) -> ApiRes
     Err(throttled(retry))
 }
 
+/// How long a password attempt waits for the one before it.
+const PASSWORD_GATE_WAIT: Duration = Duration::from_secs(5);
+/// The `Retry-After` for an attempt that could not enter the gate.
+const PASSWORD_GATE_RETRY: Duration = Duration::from_secs(1);
+
+/// Waits for the password gate; a request that cannot enter in time is
+/// refused, so a flood cannot queue work without bound.
+pub(super) async fn enter_password_gate(state: &AppState) -> ApiResult<MutexGuard<'_, ()>> {
+    tokio::time::timeout(PASSWORD_GATE_WAIT, state.auth.password_gate().lock())
+        .await
+        .map_err(|_| {
+            retry_later(
+                PASSWORD_GATE_RETRY,
+                "login_busy",
+                "another sign-in is in progress; try again",
+            )
+        })
+}
+
 /// Refuses a password attempt while the password budget, shared by every
 /// source, is spent. The passkey routes never check it.
 pub(super) async fn throttle_password(state: &AppState, now: i64) -> ApiResult<()> {
@@ -207,12 +227,16 @@ pub(super) fn with_cleared_cookie(state: &AppState) -> Response {
 }
 
 fn throttled(retry: Duration) -> Response {
-    let seconds = retry.as_secs().max(1);
-    let mut response = error_response(
-        StatusCode::TOO_MANY_REQUESTS,
+    retry_later(
+        retry,
         "rate_limited",
         "too many failed attempts; wait before trying again",
-    );
+    )
+}
+
+fn retry_later(retry: Duration, code: &str, message: &str) -> Response {
+    let seconds = retry.as_secs().max(1);
+    let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, code, message);
     if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
         response.headers_mut().insert(RETRY_AFTER, value);
     }
