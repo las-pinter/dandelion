@@ -26,7 +26,7 @@ use self::{
     ceremony::CeremonyStore,
     origin::{OriginError, PublicOrigin},
     rate_limit::RateLimiter,
-    session::{SESSION_TTL_MS, TOUCH_AFTER_MS},
+    session::{SESSION_TTL_MS, TOUCH_AFTER_MS, sliding_expiry},
     store::{AuthStore, SessionRecord, StoreError},
     token::{TokenError, hash_token, random_token},
 };
@@ -220,8 +220,8 @@ impl Auth {
         Ok(session.expires_at > now)
     }
 
-    /// Slides a session at most once an hour; true when the cookie must be
-    /// refreshed.
+    /// Slides a session at most once an hour, never past its absolute cap;
+    /// true when the cookie must be refreshed.
     pub async fn touch_session(
         &self,
         session: &SessionRecord,
@@ -231,7 +231,11 @@ impl Auth {
             return Ok(false);
         }
         self.store
-            .touch_session(&session.token_hash, now, now + SESSION_TTL_MS)
+            .touch_session(
+                &session.token_hash,
+                now,
+                sliding_expiry(session.created_at, now),
+            )
             .await?;
         Ok(true)
     }
@@ -241,7 +245,7 @@ impl Auth {
 mod tests {
     use uuid::Uuid;
 
-    use super::{Auth, Revocation, SETUP_TOKEN_TTL_MS};
+    use super::{Auth, Revocation, SESSION_TTL_MS, SETUP_TOKEN_TTL_MS};
     use crate::{
         auth::{origin::PublicOrigin, token::hash_token},
         storage::open_in_memory,
@@ -301,6 +305,42 @@ mod tests {
                 .await
                 .expect("read")
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_used_every_day_still_ends_at_ninety_days() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let auth = auth().await;
+        let owner = auth.store().ensure_owner(0).await.expect("owner");
+        let token_hash = hash_token("daily");
+        auth.store()
+            .insert_session(&token_hash, &owner.id, 0, SESSION_TTL_MS)
+            .await
+            .expect("session");
+
+        for day in 1..=89 {
+            let now = day * DAY;
+            let session = auth
+                .session("daily", now)
+                .await
+                .expect("lookup")
+                .expect("live before the cap");
+            auth.touch_session(&session, now).await.expect("touch");
+        }
+
+        assert!(
+            auth.session("daily", 90 * DAY - 1)
+                .await
+                .expect("lookup")
+                .is_some()
+        );
+        assert!(
+            auth.session("daily", 90 * DAY)
+                .await
+                .expect("lookup")
+                .is_none(),
+            "the absolute cap ends the session"
         );
     }
 

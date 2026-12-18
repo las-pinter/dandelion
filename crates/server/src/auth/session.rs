@@ -12,6 +12,17 @@ pub const LOOPBACK_COOKIE: &str = "dandelion_session";
 
 /// Sliding session lifetime: 30 days.
 pub const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Absolute session lifetime from sign-in: 90 days, however often it slides.
+pub const SESSION_MAX_AGE_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+
+/// The expiry a session gets when it is used at `now`: thirty days out, but
+/// never past ninety days after sign-in.
+#[must_use]
+pub const fn sliding_expiry(created_at: i64, now: i64) -> i64 {
+    let sliding = now.saturating_add(SESSION_TTL_MS);
+    let cap = created_at.saturating_add(SESSION_MAX_AGE_MS);
+    if sliding < cap { sliding } else { cap }
+}
 /// How stale last-seen may get before a request rewrites the session.
 pub const TOUCH_AFTER_MS: i64 = 60 * 60 * 1000;
 
