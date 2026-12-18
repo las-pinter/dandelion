@@ -66,15 +66,25 @@ describe('TranscriptView', () => {
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
-  it('renders only https images', () => {
+  it('loads an https image only when asked and never a plain-http one', () => {
     setup([
       { role: 'user', blocks: [{ kind: 'text', text: '![ok](https://a.test/x.png)' }] },
       { role: 'user', blocks: [{ kind: 'text', text: '![blocked](http://a.test/y.png)' }] },
     ])
 
+    expect(screen.queryByAltText('ok')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Load image “ok” from a.test' }))
+
     expect(screen.getByAltText('ok')).toHaveAttribute('src', 'https://a.test/x.png')
     expect(screen.queryByAltText('blocked')).toBeNull()
     expect(screen.getByText('[blocked]')).toBeInTheDocument()
+  })
+
+  it('shows a malformed https image as text instead of failing', () => {
+    setup([{ role: 'assistant', blocks: [{ kind: 'text', text: '![odd](https://[bad)' }] }])
+
+    expect(screen.getByText('[odd]')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Load image/ })).toBeNull()
   })
 
   it('keeps thinking collapsed until opened', () => {
@@ -257,6 +267,7 @@ describe('TranscriptView', () => {
       ]),
     )
     const { element } = scroller()
+    fireEvent.click(screen.getByRole('button', { name: /Load image “pic”/ }))
     element.scrollTop = 100
 
     fireEvent.load(screen.getByAltText('pic'))

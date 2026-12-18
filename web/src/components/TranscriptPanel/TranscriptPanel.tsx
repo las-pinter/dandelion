@@ -419,17 +419,29 @@ const MARKDOWN_COMPONENTS: Components = {
   img: TranscriptImage,
 }
 
-/** An https image that re-pins the list once it grows into place. */
+/**
+ * An https image that loads only when the owner asks: agent output picks the
+ * URL, and loading it would tell that host the page is open. It re-pins the
+ * list once it grows into place.
+ */
 function TranscriptImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   const pin = useContext(PinToBottom)
+  const [requested, setRequested] = useState(false)
   const safe = typeof src === 'string' ? safeImageSource(src) : null
   if (!safe) {
     return <span className="text-muted-foreground">[{alt ?? 'image'}]</span>
   }
+  if (!requested) {
+    return (
+      <Button type="button" variant="outline" size="sm" onClick={() => setRequested(true)}>
+        Load image{alt ? ` “${alt}”` : ''} from {safe.host}
+      </Button>
+    )
+  }
   return (
     <img
       className="h-auto max-h-80 max-w-full rounded object-contain"
-      src={safe}
+      src={safe.src}
       alt={alt ?? ''}
       loading="lazy"
       decoding="async"

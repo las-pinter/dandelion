@@ -66,9 +66,18 @@ describe('record lists', () => {
 
 describe('safeImageSource', () => {
   it('allows only https images', () => {
-    expect(safeImageSource('https://example.test/a.png')).toBe('https://example.test/a.png')
+    expect(safeImageSource('https://example.test/a.png')).toEqual({
+      src: 'https://example.test/a.png',
+      host: 'example.test',
+    })
     expect(safeImageSource('http://example.test/a.png')).toBeNull()
     expect(safeImageSource(undefined)).toBeNull()
+  })
+
+  it('refuses an https source that does not parse, without throwing', () => {
+    for (const source of ['https://', 'https://[bad', 'https:// space.test/a.png']) {
+      expect(safeImageSource(source)).toBeNull()
+    }
   })
 })
 

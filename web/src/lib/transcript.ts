@@ -87,10 +87,25 @@ export function subagentFor(items: SubagentInfo[], toolUseId: string): SubagentI
   return items.find((item) => item.toolUseId === toolUseId)
 }
 
-/** Only https images may load, so a transcript cannot ping a plain host. */
-export function safeImageSource(source: unknown): string | null {
-  if (typeof source !== 'string') return null
-  return source.startsWith('https://') ? source : null
+/** An image source the transcript may offer to load, and the host it names. */
+export interface ImageSource {
+  src: string
+  host: string
+}
+
+/**
+ * Only a well-formed https URL may load, so a transcript cannot ping a plain
+ * host; agent output writes the URL, so one that does not parse is refused
+ * rather than thrown.
+ */
+export function safeImageSource(source: unknown): ImageSource | null {
+  if (typeof source !== 'string' || !source.startsWith('https://')) return null
+  try {
+    const url = new URL(source)
+    return url.protocol === 'https:' && url.host !== '' ? { src: source, host: url.host } : null
+  } catch {
+    return null
+  }
 }
 
 /** One rendered turn: consecutive records from a single role. */
