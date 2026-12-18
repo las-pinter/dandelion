@@ -14,7 +14,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
-use super::{ACTOR, Terminal};
+use super::{ACTOR, Attachment};
 use crate::{
     audit::AuditEntry,
     auth::{Revocation, middleware::RequestUser},
@@ -120,11 +120,11 @@ pub async fn connection(
     socket: WebSocket,
     state: AppState,
     user: RequestUser,
-    terminal: Arc<Terminal>,
+    attachment: Attachment,
 ) {
+    let terminal = Arc::clone(attachment.terminal());
     let Ok(mut io) = Io::start(terminal.pty()) else {
         tracing::error!("cannot start the terminal I/O threads");
-        terminal.detach();
         return;
     };
     let (mut sink, mut stream) = socket.split();
@@ -182,7 +182,7 @@ pub async fn connection(
     // Free the slot before joining anything: the shell kill ends the reader,
     // and the bounded join below covers a process that outlives it.
     terminal.pty().kill();
-    terminal.detach();
+    drop(attachment);
     if let Err(error) = state.terminals.close(terminal.id()) {
         tracing::debug!(%error, "the terminal was already closed");
     }
