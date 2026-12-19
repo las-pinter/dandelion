@@ -137,11 +137,15 @@ export function XtermPane({
         pin()
       }
 
+      let everOpened = false
+      let retries = 0
+
       const connect = () => {
         const ws = new WebSocket(url)
         socket = ws
         ws.binaryType = 'arraybuffer'
         let opened = false
+        let openedAt = 0
         // Why this socket stopped, from the server's last text frame.
         let failure: string | undefined
         // The server answered with a refusal: it is up and will not attach.
@@ -150,11 +154,11 @@ export function XtermPane({
         ws.addEventListener('open', () => {
           if (disposed) return
           opened = true
+          openedAt = Date.now()
           // A reconnected stream repaints the whole screen; clear the old one
           // so the two do not overlap.
           if (everOpened) view.reset()
           everOpened = true
-          retries = 0
           if (!readOnly) ws.send(resizeMessage(view.cols, view.rows))
         })
         ws.addEventListener('message', (event) => {
@@ -191,6 +195,9 @@ export function XtermPane({
             view.write(`\r\n${closeNote('reconnect failed', failure)}\r\n`)
             return
           }
+          // Only a socket that stayed up a while starts the pause over; one
+          // that opens and dies at once keeps the pause growing.
+          if (opened && Date.now() - openedAt >= STABLE_MS) retries = 0
           const delay = Math.min(MAX_RETRY_MS, 1000 * 2 ** retries)
           retries += 1
           if (opened) view.write(`\r\n${closeNote('connection closed', failure)}\r\n`)
@@ -199,8 +206,6 @@ export function XtermPane({
         })
       }
 
-      let everOpened = false
-      let retries = 0
       connect()
 
       if (!readOnly) {
@@ -265,6 +270,8 @@ export function XtermPane({
 
 /** The longest wait between two reconnect attempts. */
 const MAX_RETRY_MS = 30_000
+/** How long a socket must stay open before the reconnect pause starts over. */
+const STABLE_MS = 10_000
 
 /** A status line written into the terminal, with the server's reason if any. */
 function closeNote(what: string, reason?: string): string {

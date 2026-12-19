@@ -214,6 +214,29 @@ describe('XtermPane', () => {
     expect(FakeSocket.instances).toHaveLength(3)
   })
 
+  it('keeps the pause growing for a stream that opens and dies at once', async () => {
+    render(<XtermPane url="ws://example.test/agents/t1/ws" readOnly reconnect />)
+    await socketCount(1)
+    vi.useFakeTimers()
+
+    FakeSocket.instances[0]?.emit('open', {})
+    FakeSocket.instances[0]?.emit('close', {})
+    vi.advanceTimersByTime(1000)
+    FakeSocket.instances[1]?.emit('open', {})
+    FakeSocket.instances[1]?.emit('close', {})
+    vi.advanceTimersByTime(1999)
+    expect(FakeSocket.instances).toHaveLength(2)
+    vi.advanceTimersByTime(1)
+    expect(FakeSocket.instances).toHaveLength(3)
+
+    // A socket that stays up starts the pause over.
+    FakeSocket.instances[2]?.emit('open', {})
+    vi.advanceTimersByTime(10_000)
+    FakeSocket.instances[2]?.emit('close', {})
+    vi.advanceTimersByTime(1000)
+    expect(FakeSocket.instances).toHaveLength(4)
+  })
+
   it('stops retrying once the server refuses the stream', async () => {
     render(<XtermPane url="ws://example.test/agents/t1/ws" readOnly reconnect />)
     await socketCount(1)
