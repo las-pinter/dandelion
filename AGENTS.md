@@ -26,8 +26,10 @@ it after each edit batch: a type error or a formatting slip otherwise fails
   freely: sharing work-in-progress there needs no approval.
 - `dev` -> `main` only when a release is wanted, never per feature. `main`
   stays green: CI's `gate` must pass and the PR is squash-merged. After the
-  merge, fast-forward `dev` onto `main` (`git fetch origin && git reset --hard
-  origin/main`); a release tag comes from `main`, never from `dev`.
+  merge, merge `main` back into `dev` with a normal push (`git fetch origin &&
+  git merge --no-ff origin/main`), so the next release PR carries only new
+  work. `dev` refuses force pushes, so never reset it. A release tag comes
+  from `main`, never from `dev`.
 - Still run `just ci` before pushing, so `dev` stays healthy enough to cut a
   release from at any time.
 - Parallel work gets its own branch and worktree: `git worktree add ../dandelion-<slug> -b <type>/<slug>`; merge it into `dev` when done.
