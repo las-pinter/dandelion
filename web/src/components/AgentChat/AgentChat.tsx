@@ -239,6 +239,7 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
               key={stripAttempt}
               url={agentSocketUrl(agent.id)}
               readOnly
+              reconnect
               onClosedWithoutOpen={(reason) =>
                 setPaneError(reason ?? 'the agent pane could not attach')
               }
