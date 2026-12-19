@@ -224,10 +224,12 @@ Every failed login is recorded in the audit log and throttled twice over:
   passkeys and are refused at startup.
 - **Local development:** run the server with
   `DANDELION_PUBLIC_URL=http://localhost:5173`, then use
-  `http://localhost:5173` so the WebAuthn relying party matches the page. On a
-  loopback origin the session cookie is named `dandelion_session` without
-  `Secure`, because browsers refuse a `Secure` cookie over plain HTTP; an
-  HTTPS origin always uses `__Host-dandelion_session`.
+  `http://localhost:5173` so the WebAuthn relying party matches the page.
+  Requests must come from exactly that origin: a page on another local port
+  or on `127.0.0.1` is refused. On a loopback origin the session cookie is
+  named `dandelion_session` without `Secure`, because browsers refuse a
+  `Secure` cookie over plain HTTP; an HTTPS origin always uses
+  `__Host-dandelion_session`.
 - **By hand:** `cargo run --release -p dandelion-server -- serve` or
   `./target/release/dandelion serve`. Both cannot share port 7443 with the
   service, so stop it first (`systemctl --user stop dandelion`).

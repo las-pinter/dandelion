@@ -181,16 +181,13 @@ impl PublicOrigin {
 
     /// Whether a browser `Origin` header belongs to this deployment.
     ///
-    /// A loopback origin also accepts other loopback ports so the Vite dev
-    /// server can talk to the API; only local processes can reach the
-    /// loopback-only server anyway.
+    /// Only the exact origin matches, on a loopback development origin too:
+    /// a page served from another local port (any dev tool's web UI) must not
+    /// drive the API. Local development sets the public origin to the Vite
+    /// dev server's own origin, so its proxied requests match.
     #[must_use]
     pub fn accepts_origin(&self, candidate: &str) -> bool {
-        let Ok(url) = Url::parse(candidate) else {
-            return false;
-        };
-        normalize(&url) == self.as_str()
-            || (self.is_loopback() && url.scheme() == "http" && is_loopback(&url))
+        Url::parse(candidate).is_ok_and(|url| normalize(&url) == self.as_str())
     }
 
     /// The origin as a parsed URL for the `WebAuthn` builder.
@@ -323,15 +320,25 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_matching_or_loopback_origins() {
+    fn accepts_only_the_exact_origin() {
         let public = parse("https://example.test").expect("valid origin");
-        let local = parse("http://localhost:7443").expect("valid origin");
+        let local = parse("http://localhost:5173").expect("valid origin");
 
         assert!(public.accepts_origin("https://example.test"));
         assert!(!public.accepts_origin("https://evil.test"));
         assert!(!public.accepts_origin("not a url"));
         assert!(local.accepts_origin("http://localhost:5173"));
-        assert!(local.accepts_origin("http://127.0.0.1:5173"));
         assert!(!local.accepts_origin("https://example.test"));
+    }
+
+    #[test]
+    fn a_loopback_origin_refuses_other_local_ports_and_hosts() {
+        let local = parse("http://localhost:5173").expect("valid origin");
+
+        assert!(!local.accepts_origin("http://localhost:8080"));
+        assert!(!local.accepts_origin("http://localhost"));
+        assert!(!local.accepts_origin("http://127.0.0.1:5173"));
+        assert!(!local.accepts_origin("http://[::1]:5173"));
+        assert!(!local.accepts_origin("https://localhost:5173"));
     }
 }
