@@ -284,3 +284,40 @@ fn a_run_of_unreadable_lines_is_scanned_in_budgeted_steps() {
     assert!(text.contains("buried"), "{text}");
     assert!(!page.has_earlier);
 }
+
+#[test]
+fn a_budget_stop_inside_an_oversized_line_still_reaches_the_records_before_it() {
+    let first = user("before");
+    let huge = "x".repeat(3 * 1024 * 1024);
+    let last = user("after");
+    let (_dir, path) = fixture("huge.jsonl", &[&first, &huge, &last]);
+    let bytes = std::fs::read(&path).expect("read");
+
+    let mut page = page_within(&path, None, 10, 128 * 1024).expect("page");
+    let mut seen = Vec::new();
+    let mut stopped_inside_the_line = false;
+    let mut cursor = u64::try_from(bytes.len()).expect("length");
+    loop {
+        seen.extend(
+            page.records
+                .iter()
+                .map(|record| serde_json::to_string(record).expect("json")),
+        );
+        if !page.has_earlier {
+            break;
+        }
+        assert!(page.start < cursor, "every request moves the cursor back");
+        cursor = page.start;
+        let index = usize::try_from(cursor).expect("offset");
+        stopped_inside_the_line |= bytes[index - 1] != b'\n';
+        page = page_within(&path, Some(cursor), 10, 128 * 1024).expect("page");
+    }
+
+    assert!(
+        stopped_inside_the_line,
+        "a stop fell inside the oversized line"
+    );
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].contains("after"), "{seen:?}");
+    assert!(seen[1].contains("before"), "{seen:?}");
+}

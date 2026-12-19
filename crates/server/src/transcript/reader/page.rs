@@ -129,10 +129,13 @@ pub(super) fn page_within(
         if dropped || chunk_start == 0 {
             break;
         }
-        if scanned >= budget {
-            // The first line boundary in this block: the line before it is
-            // the one a later request must read whole.
-            stopped_at = Some(chunk_start + from as u64);
+        // The first line boundary in this block: the line before it is the one
+        // a later request must read whole. The carried bytes keep their line's
+        // newline, so inside a long line this can still be `end`; stopping
+        // there would hand back the same cursor, so the scan goes on.
+        let boundary = chunk_start + from as u64;
+        if scanned >= budget && boundary < end {
+            stopped_at = Some(boundary);
             break;
         }
     }
