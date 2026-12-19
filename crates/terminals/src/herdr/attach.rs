@@ -131,13 +131,15 @@ async fn read_frames(
             },
             Err(error) => {
                 let _ = sender.send(Err(TerminalError::Io(error))).await;
-                // Nobody reads the bridge's stdout any more, so it would block
-                // on a full pipe and the wait below would never return.
-                let _ = child.start_kill();
                 break;
             }
         }
     }
+    // Nobody reads the bridge's stdout any more: a bridge still writing would
+    // block on a full pipe and the wait would never return. This holds after a
+    // normal `terminal.closed` too: the session is over either way. A bridge
+    // that has already exited ignores the signal.
+    let _ = child.start_kill();
     let _ = child.wait().await;
     if !closed {
         let _ = sender.send(Ok(AttachEvent::Closed { reason: None })).await;
@@ -305,7 +307,16 @@ mod bridge_tests {
     use crate::model::{AttachOptions, TerminalId};
     use crate::stream::AttachEvent;
 
-    fn fake_binary(tag: &str) -> PathBuf {
+    const FRAMES_THEN_CLOSE: &str = "#!/bin/sh\n\
+         printf '%s\\n' '{\"type\":\"terminal.frame\",\"seq\":1,\"full\":true,\"width\":80,\"height\":24,\"encoding\":\"ansi\",\"bytes\":\"aGVsbG8=\"}'\n\
+         printf '%s\\n' '{\"type\":\"terminal.closed\",\"reason\":\"detached\"}'\n";
+
+    /// A bad frame, then output that never stops.
+    const BAD_FRAME_THEN_FLOOD: &str = "#!/bin/sh\n\
+         printf '%s\\n' '{\"type\":\"terminal.frame\",\"bytes\":\"***\"}'\n\
+         exec yes\n";
+
+    fn fake_binary(tag: &str, script: &str) -> PathBuf {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "dandelion-terminals-{tag}-{}-{}",
@@ -314,13 +325,7 @@ mod bridge_tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let binary = dir.join("fake-herdr");
-        std::fs::write(
-            &binary,
-            "#!/bin/sh\n\
-             printf '%s\\n' '{\"type\":\"terminal.frame\",\"seq\":1,\"full\":true,\"width\":80,\"height\":24,\"encoding\":\"ansi\",\"bytes\":\"aGVsbG8=\"}'\n\
-             printf '%s\\n' '{\"type\":\"terminal.closed\",\"reason\":\"detached\"}'\n",
-        )
-        .expect("script");
+        std::fs::write(&binary, script).expect("script");
         let mut permissions = std::fs::metadata(&binary).expect("meta").permissions();
         permissions.set_mode(0o755);
         std::fs::set_permissions(&binary, permissions).expect("chmod");
@@ -329,7 +334,7 @@ mod bridge_tests {
 
     #[tokio::test]
     async fn bridge_frames_reach_the_session_in_order() {
-        let binary = fake_binary("classic-attach");
+        let binary = fake_binary("classic-attach", FRAMES_THEN_CLOSE);
         let session =
             attach(&binary, &TerminalId::new("w1:p1"), AttachOptions::default()).expect("attach");
         let mut session = session;
@@ -352,6 +357,28 @@ mod bridge_tests {
                 reason: Some("detached".to_owned())
             }
         );
+
+        let _ = std::fs::remove_dir_all(binary.parent().expect("parent"));
+    }
+
+    #[tokio::test]
+    async fn a_bridge_that_keeps_writing_after_a_bad_frame_still_closes() {
+        let binary = fake_binary("classic-flood", BAD_FRAME_THEN_FLOOD);
+        let mut session =
+            attach(&binary, &TerminalId::new("w1:p1"), AttachOptions::default()).expect("attach");
+
+        let error = timeout(Duration::from_secs(2), session.next_event())
+            .await
+            .expect("timeout")
+            .expect("stream");
+        assert!(error.is_err(), "a bad frame is reported: {error:?}");
+
+        let last = timeout(Duration::from_secs(5), session.next_event())
+            .await
+            .expect("the bridge was stopped instead of blocking forever")
+            .expect("stream")
+            .expect("event");
+        assert_eq!(last, AttachEvent::Closed { reason: None });
 
         let _ = std::fs::remove_dir_all(binary.parent().expect("parent"));
     }
