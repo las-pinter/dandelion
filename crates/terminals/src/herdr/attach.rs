@@ -9,7 +9,7 @@ use std::process::Stdio;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 
@@ -63,11 +63,7 @@ pub(crate) fn attach(
 
     let (event_sender, event_receiver) = mpsc::channel(EVENT_CAPACITY);
     let (command_sender, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
-    tokio::spawn(read_frames(
-        BufReader::new(stdout).lines(),
-        child,
-        event_sender,
-    ));
+    tokio::spawn(read_frames(BufReader::new(stdout), child, event_sender));
     tokio::spawn(write_commands(
         stdin,
         command_receiver,
@@ -101,14 +97,17 @@ fn checked_target(id: &TerminalId) -> Result<&str, TerminalError> {
 }
 
 async fn read_frames(
-    mut lines: Lines<BufReader<ChildStdout>>,
+    mut reader: BufReader<ChildStdout>,
     mut child: Child,
     sender: mpsc::Sender<Result<AttachEvent, TerminalError>>,
 ) {
     let mut closed = false;
+    let mut buffer = String::new();
     loop {
-        match lines.next_line().await {
-            Ok(Some(line)) => match parse_stream_line(&line) {
+        buffer.clear();
+        match crate::util::read_bounded_line(&mut reader, &mut buffer).await {
+            Ok(0) => break,
+            Ok(_) => match parse_stream_line(buffer.trim_end_matches(['\n', '\r'])) {
                 Ok(Some(AttachEvent::Data(bytes))) => {
                     if sender.send(Ok(AttachEvent::Data(bytes))).await.is_err() {
                         break;
@@ -130,9 +129,11 @@ async fn read_frames(
                     break;
                 }
             },
-            Ok(None) => break,
             Err(error) => {
                 let _ = sender.send(Err(TerminalError::Io(error))).await;
+                // Nobody reads the bridge's stdout any more, so it would block
+                // on a full pipe and the wait below would never return.
+                let _ = child.start_kill();
                 break;
             }
         }

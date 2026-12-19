@@ -1,7 +1,7 @@
 //! herdr-core event subscriptions.
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -65,9 +65,12 @@ async fn read_snapshot(
     reader: &mut BufReader<UnixStream>,
 ) -> Result<SubscribeResult, TerminalError> {
     let mut line = String::new();
-    let read = timeout(CALL_TIMEOUT, reader.read_line(&mut line))
-        .await
-        .map_err(|_| TerminalError::Timeout)??;
+    let read = timeout(
+        CALL_TIMEOUT,
+        crate::util::read_bounded_line(reader, &mut line),
+    )
+    .await
+    .map_err(|_| TerminalError::Timeout)??;
     if read == 0 {
         return Err(TerminalError::Protocol(
             "core closed the subscription without a snapshot".into(),
@@ -99,7 +102,7 @@ async fn run(mut reader: BufReader<UnixStream>, sender: EventSender, mut gate: E
     let mut line = String::new();
     loop {
         line.clear();
-        match reader.read_line(&mut line).await {
+        match crate::util::read_bounded_line(&mut reader, &mut line).await {
             Ok(0) => {
                 let _ = sender
                     .send(Err(TerminalError::Unavailable(
