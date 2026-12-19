@@ -115,6 +115,7 @@ describe('DialogCard', () => {
     await vi.waitFor(() =>
       expect(screen.getByRole('status')).toHaveTextContent('The prompt changed'),
     )
+    // The card's NOTICE_MS.
     await act(() => vi.advanceTimersByTimeAsync(6000))
 
     expect(screen.getByRole('status').textContent).toBe('')

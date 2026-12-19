@@ -25,12 +25,17 @@ export interface AgentDialogState {
   confirm: (expected: AgentDialog) => Promise<boolean>
 }
 
-/** Reads and parses one agent's visible screen; null when nothing is recognised. */
+/**
+ * Reads and parses one agent's visible screen; null when nothing is
+ * recognised. Throws when the read fails, an error response included, so a
+ * failure is never mistaken for a screen without a dialog.
+ */
 async function readDialog(terminal: string): Promise<AgentDialog | null> {
   const { data } = await api.GET('/api/agents/{terminal}/screen', {
     params: { path: { terminal } },
   })
-  return data ? parseAgentDialog(data.text) : null
+  if (!data) throw new Error('the screen could not be read')
+  return parseAgentDialog(data.text)
 }
 
 /**

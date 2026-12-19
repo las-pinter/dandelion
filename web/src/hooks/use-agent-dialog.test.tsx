@@ -49,7 +49,7 @@ describe('useAgentDialog', () => {
   })
 
   it('counts a failed first read as no dialog', async () => {
-    get.mockRejectedValue(new Error('the backend failed'))
+    get.mockResolvedValue({ error: { error: 'backend', message: 'the backend failed' } })
     const { result } = renderHook(() => useAgentDialog('t7', true))
 
     await waitFor(() => expect(result.current.loaded).toBe(true))
