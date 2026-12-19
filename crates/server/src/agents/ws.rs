@@ -22,6 +22,15 @@ pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 /// How often the socket revalidates its session.
 const SESSION_RECHECK: Duration = Duration::from_secs(30);
 
+/// The frame that tells the browser the pane ended, and why when known.
+fn closed(reason: Option<&str>) -> Message {
+    Message::Text(
+        json!({"type": "closed", "reason": reason})
+            .to_string()
+            .into(),
+    )
+}
+
 /// Attaches to one agent and pumps bytes until either side leaves.
 pub async fn connection(socket: WebSocket, state: AppState, user: RequestUser, terminal: String) {
     let (mut sink, mut stream) = socket.split();
@@ -61,19 +70,16 @@ pub async fn connection(socket: WebSocket, state: AppState, user: RequestUser, t
                         }
                     }
                     Some(Ok(AttachEvent::Closed { reason })) => {
-                        let message = json!({"type": "closed", "reason": reason});
-                        let _ = sink.send(Message::Text(message.to_string().into())).await;
+                        let _ = sink.send(closed(reason.as_deref())).await;
                         break;
                     }
                     Some(Err(error)) => {
                         tracing::warn!(%error, "agent attach stream failed");
-                        let message = json!({"type": "closed", "reason": "the agent stream failed"});
-                        let _ = sink.send(Message::Text(message.to_string().into())).await;
+                        let _ = sink.send(closed(Some("the agent stream failed"))).await;
                         break;
                     }
                     None => {
-                        let message = json!({"type": "closed", "reason": "the agent stream ended"});
-                        let _ = sink.send(Message::Text(message.to_string().into())).await;
+                        let _ = sink.send(closed(Some("the agent stream ended"))).await;
                         break;
                     }
                 }
