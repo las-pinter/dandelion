@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
 import { AnswerBar } from '@/components/AnswerBar/AnswerBar'
+import { DialogCard } from '@/components/DialogCard/DialogCard'
+import { useAgentDialog } from '@/hooks/use-agent-dialog'
 import { TranscriptPanel } from '@/components/TranscriptPanel/TranscriptPanel'
 import { XtermPane } from '@/components/XtermPane/XtermPane'
 import { Button } from '@/components/ui/button'
@@ -21,7 +23,8 @@ export interface AgentChatProps {
   claude?: ClaudeAgent | null
   /** The action in flight, as `terminal:kind`. */
   busy?: string | null
-  onAct: (action: AgentAction) => void
+  /** Sends one action; a returned promise lets a two-step answer keep order. */
+  onAct: (action: AgentAction) => void | Promise<void>
   /** Layout classes; the expanded overlay fills its parent. */
   className?: string
 }
@@ -116,6 +119,15 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   const transcriptMaximized = hasTranscript && maximized === 'transcript'
   const inFlight = (kind: string) => busy === `${agent.id}:${kind}`
   const agentBusy = busy?.startsWith(`${agent.id}:`) === true
+  // A question or a permission prompt is read off the screen and offered as
+  // choices; "answer with keys" falls back to the plain controls until the
+  // agent's state changes.
+  const [useKeys, setUseKeys] = useState(false)
+  const blockedOn = state === 'blocked' ? agent.agent_state?.blocked_reason : null
+  const { dialog, refresh: refreshDialog } = useAgentDialog(
+    agent.id,
+    (blockedOn === 'question' || blockedOn === 'permission') && !useKeys,
+  )
 
   // A failed pane is replaced at the next turn, so the turn it watches is not
   // invisible; a healthy pane is left alone, because reattaching repaints it.
@@ -132,6 +144,7 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   const [lastState, setLastState] = useState(state)
   if (state !== lastState) {
     setLastState(state)
+    setUseKeys(false)
     if (state !== 'working') setChoice('auto')
     // A block puts a dialog on the terminal; an enlarged transcript would
     // hide the options the answer bar is choosing between.
@@ -253,13 +266,24 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
         </>
       )}
 
-      {question ? (
+      {dialog ? (
+        <DialogCard
+          dialog={dialog}
+          busy={agentBusy}
+          onAct={(action) => {
+            setChoice('auto')
+            return onAct(action)
+          }}
+          onStep={refreshDialog}
+          onUseKeys={() => setUseKeys(true)}
+        />
+      ) : question ? (
         <AnswerBar
           busy={agentBusy}
           inputRef={answerRef}
           onAct={(action) => {
             setChoice('auto')
-            onAct(action)
+            void onAct(action)
           }}
         />
       ) : (

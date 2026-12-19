@@ -27,7 +27,8 @@ export interface AgentDetailProps {
   claude?: ClaudeAgent | null
   /** The action in flight, as `terminal:kind`. */
   busy?: string | null
-  onAct: (action: AgentAction) => void
+  /** Sends one action; a returned promise lets a two-step answer keep order. */
+  onAct: (action: AgentAction) => void | Promise<void>
 }
 
 /** One agent: its status, the controls, and the chat surface. */
