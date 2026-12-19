@@ -132,7 +132,7 @@ pub(crate) async fn attach(
         let _ = event_sender.try_send(Ok(AttachEvent::Resized(size)));
     }
     let (command_sender, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
-    tokio::spawn(run_stream(
+    tokio::spawn(relay(
         stream,
         decoder,
         result.channel,
@@ -140,6 +140,23 @@ pub(crate) async fn attach(
         command_receiver,
     ));
     Ok(AttachSession::new(event_receiver, command_sender))
+}
+
+/// Runs the relay and hands a failure to the consumer as an `Err` event, so the
+/// session ends with a reason rather than a bare end of stream.
+pub(crate) async fn relay<S>(
+    stream: S,
+    decoder: FrameDecoder,
+    channel: u32,
+    events: mpsc::Sender<Result<AttachEvent, TerminalError>>,
+    commands: mpsc::Receiver<AttachCommand>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let failures = events.clone();
+    if let Err(error) = run_stream(stream, decoder, channel, events, commands).await {
+        let _ = failures.send(Err(error)).await;
+    }
 }
 
 /// Relays frames between the core and the session channels.
@@ -267,7 +284,7 @@ mod tests {
     use tokio::time::timeout;
 
     use super::super::wire::Terminal;
-    use super::{observer_size, run_stream};
+    use super::{observer_size, relay, run_stream};
     use crate::frame::{Frame, FrameDecoder, FrameKind};
     use crate::model::TerminalSize;
     use crate::stream::{AttachCommand, AttachEvent};
@@ -415,5 +432,30 @@ mod tests {
                 .expect("task")
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn a_relay_failure_reaches_the_consumer() {
+        let (client, mut core) = UnixStream::pair().expect("pair");
+        let (events, mut received) = mpsc::channel(8);
+        let (_commands, command_receiver) = mpsc::channel(8);
+        tokio::spawn(relay(
+            client,
+            FrameDecoder::new(),
+            7,
+            events,
+            command_receiver,
+        ));
+
+        // A header announcing a payload over the 16 MiB limit.
+        let mut header = Frame::data(7, Vec::new()).encode().expect("encode");
+        header[5..9].copy_from_slice(&(crate::frame::MAX_PAYLOAD + 1).to_le_bytes());
+        core.write_all(&header).await.expect("write");
+
+        let event = timeout(Duration::from_secs(2), received.recv())
+            .await
+            .expect("timeout")
+            .expect("the failure is delivered before the stream ends");
+        assert!(event.is_err(), "{event:?}");
     }
 }

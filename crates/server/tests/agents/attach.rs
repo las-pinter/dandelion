@@ -89,3 +89,34 @@ async fn the_attach_socket_observes_output_and_drops_input() {
     socket.close(None).await.expect("close");
     assert_eq!(attach.next_command(WAIT).await, AttachCommand::Close);
 }
+
+#[tokio::test]
+async fn a_failed_attach_stream_tells_the_browser_before_closing() {
+    let backend = FakeBackend::new(Behaviour::Normal);
+    let state = agents_state(&backend).await;
+    let cookie = session_cookie(&state).await;
+    let address = spawn_server(state).await;
+    let mut socket = handshake(
+        address,
+        &format!("/api/agents/{TERMINAL}/ws"),
+        Some(&cookie),
+        Some(ORIGIN),
+    )
+    .await
+    .expect("agent handshake");
+    let attach = backend.attach_side(WAIT).await;
+
+    attach.send_failure().await;
+
+    let frame = tokio::time::timeout(WAIT, socket.next())
+        .await
+        .expect("a frame within the timeout")
+        .expect("a frame")
+        .expect("a readable frame");
+    let Message::Text(text) = frame else {
+        panic!("expected a closed message, got {frame:?}");
+    };
+    let message: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(message["type"], "closed");
+    assert_eq!(message["reason"], "the agent stream failed");
+}

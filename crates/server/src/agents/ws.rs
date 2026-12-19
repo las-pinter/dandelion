@@ -67,9 +67,15 @@ pub async fn connection(socket: WebSocket, state: AppState, user: RequestUser, t
                     }
                     Some(Err(error)) => {
                         tracing::warn!(%error, "agent attach stream failed");
+                        let message = json!({"type": "closed", "reason": "the agent stream failed"});
+                        let _ = sink.send(Message::Text(message.to_string().into())).await;
                         break;
                     }
-                    None => break,
+                    None => {
+                        let message = json!({"type": "closed", "reason": "the agent stream ended"});
+                        let _ = sink.send(Message::Text(message.to_string().into())).await;
+                        break;
+                    }
                 }
             }
             frame = stream.next() => {
