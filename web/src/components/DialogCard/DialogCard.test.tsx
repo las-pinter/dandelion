@@ -91,6 +91,7 @@ describe('DialogCard', () => {
       detail: ['touch spike-file.txt'],
     })
     expect(onAct).not.toHaveBeenCalled()
+    expect(await screen.findByRole('status')).toHaveTextContent('The prompt changed')
   })
 
   it('types straight into a free-text row that is already open', async () => {

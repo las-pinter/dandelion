@@ -205,8 +205,15 @@ test('the agent card holds its composer at every size', async ({ page }) => {
     await page.goto('/agents')
     await page.getByRole('button', { name: 'stub agent' }).click()
     // The session's meta row is what makes the card tall enough for this test
-    // to mean anything, so it has to be there before anything is measured.
-    await expect(page.getByText('Claude session')).toBeVisible()
+    // to mean anything, so it has to be there before anything is measured. A
+    // phone folds it into one summary line.
+    await expect(
+      page
+        .getByText('Claude session')
+        .or(card.locator('summary'))
+        .filter({ visible: true })
+        .first(),
+    ).toBeVisible()
     await expect.poll(async () => (await card.boundingBox())?.y ?? -1).toBeLessThanOrEqual(70)
   }
 
@@ -234,6 +241,22 @@ test('the agent card holds its composer at every size', async ({ page }) => {
       expect(box.y + box.height).toBeLessThanOrEqual(size.height)
     }
   }
+
+  // A phone shows one pane at a time, and that pane gets most of the screen.
+  await page.setViewportSize({ width: 412, height: 839 })
+  await select()
+  // In the card the header and the bars keep a share; full screen hands
+  // nearly all of it to the pane.
+  const log = page.getByRole('log', { name: 'Transcript' })
+  expect((await log.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(839 * 0.45)
+  await page.getByRole('button', { name: 'Terminal', exact: true }).click()
+  await expect(log).toBeHidden()
+  const pane = page.getByTestId('xterm-pane')
+  expect((await pane.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(839 * 0.45)
+  await page.getByRole('button', { name: 'Full screen' }).click()
+  expect((await pane.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(839 * 0.6)
+  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  expect((await log.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(839 * 0.6)
 })
 
 test('a document renders in an opaque-origin sandbox that cannot reach the API', async ({

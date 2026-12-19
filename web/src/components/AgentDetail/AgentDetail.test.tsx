@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAction, AgentInfo, ClaudeAgent } from '@/lib/agents'
 import { AgentDetail } from './AgentDetail'
 
@@ -241,5 +241,47 @@ describe('AgentDetail chat surface', () => {
     expect(screen.queryByLabelText('Prompt')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Interrupt' })).toBeInTheDocument()
+  })
+
+  describe('on a phone', () => {
+    beforeEach(() => {
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn((query: string) => ({
+          media: query,
+          matches: true,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        })),
+      )
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('folds the session facts and Kill into one line', async () => {
+      const user = userEvent.setup()
+      setup(
+        { ...blocked, agent_state: { state: 'working', blocked_reason: null, progress: null } },
+        claude,
+      )
+
+      const summary = screen.getByText(/claude-opus-5-5 ·/)
+      const fold = summary.closest('details')
+      expect(fold).not.toBeNull()
+      expect(fold).not.toHaveAttribute('open')
+      expect(screen.getAllByRole('button', { name: 'Kill' })).toHaveLength(1)
+      expect(screen.getByRole('button', { name: 'Kill' }).closest('details')).toBe(fold)
+
+      await user.click(summary)
+      expect(fold).toHaveAttribute('open')
+    })
+
+    it('offers Approve and Deny only while a prompt waits', () => {
+      setup({ ...blocked, agent_state: { state: 'working', blocked_reason: null, progress: null } })
+      expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Interrupt' })).toBeInTheDocument()
+    })
   })
 })

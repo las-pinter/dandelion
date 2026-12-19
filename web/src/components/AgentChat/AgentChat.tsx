@@ -3,6 +3,7 @@ import { Maximize2, Minimize2 } from 'lucide-react'
 import { AnswerBar } from '@/components/AnswerBar/AnswerBar'
 import { DialogCard } from '@/components/DialogCard/DialogCard'
 import { useAgentDialog } from '@/hooks/use-agent-dialog'
+import { PHONE_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { TranscriptPanel } from '@/components/TranscriptPanel/TranscriptPanel'
 import { XtermPane } from '@/components/XtermPane/XtermPane'
 import { Button } from '@/components/ui/button'
@@ -112,11 +113,6 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   const question = asksQuestion(agent.agent_state)
   const hadQuestion = useRef(question)
   const hasTranscript = claude != null
-  const stripShown = !hasTranscript || showLiveStrip(agent.agent_state, choice)
-  // A settled agent closes the strip, so an enlarged terminal has nothing to
-  // show; the transcript takes the chat back instead of leaving it empty.
-  const terminalMaximized = maximized === 'terminal' && stripShown
-  const transcriptMaximized = hasTranscript && maximized === 'transcript'
   const inFlight = (kind: string) => busy === `${agent.id}:${kind}`
   const agentBusy = busy?.startsWith(`${agent.id}:`) === true
   // A question or a permission prompt is read off the screen and offered as
@@ -129,6 +125,27 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
     refresh: refreshDialog,
     confirm: confirmDialog,
   } = useAgentDialog(agent.id, (blockedOn === 'question' || blockedOn === 'permission') && !useKeys)
+
+  // A phone shows one pane at a time: the chat, or the terminal at full
+  // height. The terminal comes forward by itself while the agent waits on
+  // something the cards cannot show, and goes back when that ends; a choice
+  // the owner makes holds until the agent's state changes.
+  const phone = useMediaQuery(PHONE_QUERY) && hasTranscript
+  const [phoneChoice, setPhoneChoice] = useState<'auto' | 'chat' | 'terminal'>('auto')
+  const phoneView =
+    phoneChoice !== 'auto' ? phoneChoice : state === 'blocked' && !dialog ? 'terminal' : 'chat'
+
+  const stripShown = phone
+    ? phoneView === 'terminal'
+    : !hasTranscript || showLiveStrip(agent.agent_state, choice)
+  // A settled agent closes the strip, so an enlarged terminal has nothing to
+  // show; the transcript takes the chat back instead of leaving it empty.
+  const terminalMaximized = phone
+    ? phoneView === 'terminal'
+    : maximized === 'terminal' && stripShown
+  const transcriptMaximized = phone
+    ? phoneView === 'chat'
+    : hasTranscript && maximized === 'transcript'
 
   // A failed pane is replaced at the next turn, so the turn it watches is not
   // invisible; a healthy pane is left alone, because reattaching repaints it.
@@ -146,6 +163,7 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   if (state !== lastState) {
     setLastState(state)
     setUseKeys(false)
+    setPhoneChoice('auto')
     if (state !== 'working') setChoice('auto')
     // A block puts a dialog on the terminal; an enlarged transcript would
     // hide the options the answer bar is choosing between.
@@ -187,7 +205,43 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
         )}
       </div>
 
-      {hasTranscript && (
+      {phone && (
+        <div
+          role="group"
+          aria-label="Pane"
+          className="grid shrink-0 grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1"
+        >
+          {(['chat', 'terminal'] as const).map((view) => (
+            <button
+              key={view}
+              type="button"
+              aria-pressed={phoneView === view}
+              onClick={() => {
+                setPaneError(null)
+                setPhoneChoice(view)
+              }}
+              className="flex min-h-10 items-center justify-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
+            >
+              {view === 'terminal' && (
+                <span
+                  aria-hidden
+                  className={cn(
+                    'size-1.5 rounded-full',
+                    state === 'working'
+                      ? 'animate-pulse bg-status-working'
+                      : state === 'blocked'
+                        ? 'bg-status-waiting'
+                        : 'bg-muted-foreground/40',
+                  )}
+                />
+              )}
+              {view === 'chat' ? 'Chat' : 'Terminal'}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {hasTranscript && !phone && (
         <div className="flex shrink-0 items-center gap-1">
           <EnlargeToggle
             pressed={transcriptMaximized}

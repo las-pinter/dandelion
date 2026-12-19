@@ -95,22 +95,36 @@ export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: 
   // already open when the dialog shows the row in typing mode.
   const [writing, setWriting] = useState<DialogOption | null>(null)
   const [text, setText] = useState('')
+  // A tap in flight (the screen check and the keys): the choices wait for it.
+  const [pending, setPending] = useState(false)
+  // The last tap found a different prompt on the screen and sent nothing.
+  const [changed, setChanged] = useState(false)
+  const locked = busy || pending
   const fieldId = useId()
 
   // Resolves to whether every step was sent. Nothing is sent when the screen
   // no longer shows this dialog, and a refused step stops the rest: the text
   // of a free-text answer must not land in whatever row is selected.
   const run = async (...actions: AgentAction[]): Promise<boolean> => {
-    if (confirm && !(await confirm(dialog))) return false
-    let sent = true
-    for (const action of actions) {
-      if ((await onAct(action)) === false) {
-        sent = false
-        break
+    setPending(true)
+    setChanged(false)
+    try {
+      if (confirm && !(await confirm(dialog))) {
+        setChanged(true)
+        return false
       }
+      let sent = true
+      for (const action of actions) {
+        if ((await onAct(action)) === false) {
+          sent = false
+          break
+        }
+      }
+      onStep?.()
+      return sent
+    } finally {
+      setPending(false)
     }
-    onStep?.()
-    return sent
   }
 
   const typing = dialog.kind === 'question' && dialog.typing
@@ -153,14 +167,14 @@ export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: 
                 <Choice
                   key={option.number}
                   option={option}
-                  busy={busy}
+                  busy={locked}
                   onPick={() => void run(keysFor(option))}
                 />
               ))}
             {other && !fieldOpen && (
               <Choice
                 option={{ ...other, label: 'Type something else…' }}
-                busy={busy}
+                busy={locked}
                 onPick={() => setWriting(other)}
               />
             )}
@@ -169,7 +183,7 @@ export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: 
             <Button
               size="lg"
               variant="outline"
-              disabled={busy}
+              disabled={locked}
               onClick={() => void run({ kind: 'keys', keys: ['right'] })}
             >
               Next
@@ -193,7 +207,7 @@ export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: 
               <Choice
                 key={option.number}
                 option={option}
-                busy={busy}
+                busy={locked}
                 primary={index === 0}
                 onPick={() => void run(keysFor(option))}
               />
@@ -218,7 +232,7 @@ export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: 
               <Choice
                 key={option.number}
                 option={option}
-                busy={busy}
+                busy={locked}
                 primary={index === 0}
                 onPick={() => void run(keysFor(option))}
               />
@@ -252,10 +266,16 @@ export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: 
             placeholder="Type your answer"
             className="max-h-40 min-h-11 flex-1 resize-none border-0 bg-transparent py-2 shadow-none focus-visible:outline-0"
           />
-          <Button type="submit" size="lg" disabled={busy || text.trim() === ''}>
+          <Button type="submit" size="lg" disabled={locked || text.trim() === ''}>
             Send
           </Button>
         </form>
+      )}
+
+      {changed && (
+        <p role="status" className="text-xs text-status-waiting">
+          The prompt changed before the tap was sent. Check it and tap again.
+        </p>
       )}
 
       {onUseKeys && (
