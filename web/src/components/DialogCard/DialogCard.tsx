@@ -3,7 +3,7 @@ import { Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import type { AgentDialog, DialogOption } from '@/lib/agent-dialog'
-import type { AgentAction } from '@/lib/agents'
+import type { ActHandler, AgentAction } from '@/lib/agents'
 import { cn } from '@/lib/utils'
 
 export interface DialogCardProps {
@@ -11,8 +11,16 @@ export interface DialogCardProps {
   dialog: AgentDialog
   /** An action is in flight; the choices stay visible but disabled. */
   busy?: boolean
-  /** Sends one action; awaited so a two-step answer keeps its order. */
-  onAct: (action: AgentAction) => void | Promise<void>
+  /**
+   * Sends one action; awaited so a two-step answer keeps its order, and a
+   * `false` result stops the steps after it.
+   */
+  onAct: ActHandler
+  /**
+   * Resolves to whether the screen still shows `dialog`; a choice is sent
+   * only then, so a tap never answers a prompt that replaced this one.
+   */
+  confirm?: (dialog: AgentDialog) => Promise<boolean>
   /** Called after each step, so the caller reads the changed screen. */
   onStep?: () => void
   /** Switches to the plain key controls. */
@@ -82,27 +90,40 @@ function Choice({
  * permission prompt. Each choice presses the number key the dialog itself
  * offers (docs/tech/claude-question-dialog.md).
  */
-export function DialogCard({ dialog, busy, onAct, onStep, onUseKeys }: DialogCardProps) {
+export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: DialogCardProps) {
   // The free-text field: opened from the "Type something else" option, or
   // already open when the dialog shows the row in typing mode.
   const [writing, setWriting] = useState<DialogOption | null>(null)
   const [text, setText] = useState('')
   const fieldId = useId()
 
-  const run = async (...actions: AgentAction[]) => {
-    for (const action of actions) await onAct(action)
+  // Resolves to whether every step was sent. Nothing is sent when the screen
+  // no longer shows this dialog, and a refused step stops the rest: the text
+  // of a free-text answer must not land in whatever row is selected.
+  const run = async (...actions: AgentAction[]): Promise<boolean> => {
+    if (confirm && !(await confirm(dialog))) return false
+    let sent = true
+    for (const action of actions) {
+      if ((await onAct(action)) === false) {
+        sent = false
+        break
+      }
+    }
     onStep?.()
+    return sent
   }
 
   const typing = dialog.kind === 'question' && dialog.typing
   const other = dialog.kind === 'question' ? dialog.options.find((option) => option.other) : null
   const fieldOpen = writing !== null || typing
 
-  const sendText = () => {
+  const sendText = async () => {
     if (text.trim() === '') return
     // The row only takes text once it is selected; an open row already is.
     const answer: AgentAction = { kind: 'answer', text }
-    void (typing || !writing ? run(answer) : run(keysFor(writing), answer))
+    const sent = await (typing || !writing ? run(answer) : run(keysFor(writing), answer))
+    // A failed send keeps the text, so it can be sent again.
+    if (!sent) return
     setText('')
     setWriting(null)
   }
@@ -211,7 +232,7 @@ export function DialogCard({ dialog, busy, onAct, onStep, onUseKeys }: DialogCar
           className="flex items-end gap-2 rounded-lg border bg-card p-1.5"
           onSubmit={(event) => {
             event.preventDefault()
-            sendText()
+            void sendText()
           }}
         >
           <label htmlFor={fieldId} className="sr-only">
@@ -226,7 +247,7 @@ export function DialogCard({ dialog, busy, onAct, onStep, onUseKeys }: DialogCar
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
               event.preventDefault()
-              sendText()
+              void sendText()
             }}
             placeholder="Type your answer"
             className="max-h-40 min-h-11 flex-1 resize-none border-0 bg-transparent py-2 shadow-none focus-visible:outline-0"

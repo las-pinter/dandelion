@@ -32,6 +32,7 @@ vi.mock('@/hooks/use-agent-dialog', async () => {
       return {
         dialog: watching && dialogs.screen ? parseAgentDialog(dialogs.screen) : null,
         refresh: () => undefined,
+        confirm: async () => true,
       }
     },
   }
@@ -406,7 +407,7 @@ describe('AgentChat', () => {
     })
 
     await user.click(screen.getByRole('button', { name: /Banana/ }))
-    expect(onAct).toHaveBeenCalledWith({ kind: 'keys', keys: ['2'] })
+    await vi.waitFor(() => expect(onAct).toHaveBeenCalledWith({ kind: 'keys', keys: ['2'] }))
     expect(dialogs.watched).toEqual([['t7', true]])
 
     await user.click(screen.getByRole('button', { name: 'Answer with keys instead' }))

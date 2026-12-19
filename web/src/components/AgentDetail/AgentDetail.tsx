@@ -16,7 +16,7 @@ import {
   blockedLabel,
   claudeSummary,
   uiStatus,
-  type AgentAction,
+  type ActHandler,
   type AgentInfo,
   type ClaudeAgent,
 } from '@/lib/agents'
@@ -28,7 +28,7 @@ export interface AgentDetailProps {
   /** The action in flight, as `terminal:kind`. */
   busy?: string | null
   /** Sends one action; a returned promise lets a two-step answer keep order. */
-  onAct: (action: AgentAction) => void | Promise<void>
+  onAct: ActHandler
 }
 
 /** One agent: its status, the controls, and the chat surface. */

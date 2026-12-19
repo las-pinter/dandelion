@@ -12,6 +12,20 @@ export interface AgentDialogState {
   dialog: AgentDialog | null
   /** Reads the screen again shortly, after a key changed the dialog. */
   refresh: () => void
+  /**
+   * Reads the screen now and resolves to whether it still shows `expected`.
+   * A choice is sent only after this: a poll can be two seconds old, and a
+   * key meant for one prompt must not answer a different one.
+   */
+  confirm: (expected: AgentDialog) => Promise<boolean>
+}
+
+/** Reads and parses one agent's visible screen; null when nothing is recognised. */
+async function readDialog(terminal: string): Promise<AgentDialog | null> {
+  const { data } = await api.GET('/api/agents/{terminal}/screen', {
+    params: { path: { terminal } },
+  })
+  return data ? parseAgentDialog(data.text) : null
 }
 
 /**
@@ -41,11 +55,8 @@ export function useAgentDialog(terminal: string, watching: boolean): AgentDialog
     let timer: number | undefined
     const load = async () => {
       try {
-        const { data } = await api.GET('/api/agents/{terminal}/screen', {
-          params: { path: { terminal } },
-        })
-        if (!cancelled)
-          setRead({ watch: current, dialog: data ? parseAgentDialog(data.text) : null })
+        const dialog = await readDialog(terminal)
+        if (!cancelled) setRead({ watch: current, dialog })
       } catch {
         if (!cancelled) setRead({ watch: current, dialog: null })
       }
@@ -60,5 +71,26 @@ export function useAgentDialog(terminal: string, watching: boolean): AgentDialog
   }, [terminal, watching, nudge, current])
 
   const refresh = useCallback(() => setNudge((value) => value + 1), [])
-  return { dialog: watching && read.watch === current ? read.dialog : null, refresh }
+
+  const confirm = useCallback(
+    async (expected: AgentDialog) => {
+      let dialog: AgentDialog | null
+      try {
+        dialog = await readDialog(terminal)
+      } catch {
+        return false
+      }
+      const same = JSON.stringify(dialog) === JSON.stringify(expected)
+      // A changed screen replaces the card, so the next tap sees it.
+      if (!same) setRead({ watch: current, dialog })
+      return same
+    },
+    [terminal, current],
+  )
+
+  return {
+    dialog: watching && read.watch === current ? read.dialog : null,
+    refresh,
+    confirm,
+  }
 }

@@ -10,6 +10,13 @@ export type AgentAction = components['schemas']['AgentAction']
 export type SpawnAgentRequest = components['schemas']['SpawnAgentRequest']
 export type ClaudeAgent = components['schemas']['ClaudeAgent']
 
+/**
+ * What an action callback may return: nothing, or (now or later) whether the
+ * server accepted it. Only an explicit `false` means it was refused.
+ */
+export type ActResult = void | boolean | Promise<void | boolean>
+export type ActHandler = (action: AgentAction) => ActResult
+
 /** The pane socket for one agent on this origin. */
 export function agentSocketUrl(id: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'

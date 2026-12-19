@@ -11,7 +11,7 @@ import {
   agentSocketUrl,
   asksQuestion,
   showLiveStrip,
-  type AgentAction,
+  type ActHandler,
   type AgentInfo,
   type ClaudeAgent,
 } from '@/lib/agents'
@@ -24,7 +24,7 @@ export interface AgentChatProps {
   /** The action in flight, as `terminal:kind`. */
   busy?: string | null
   /** Sends one action; a returned promise lets a two-step answer keep order. */
-  onAct: (action: AgentAction) => void | Promise<void>
+  onAct: ActHandler
   /** Layout classes; the expanded overlay fills its parent. */
   className?: string
 }
@@ -124,10 +124,11 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   // agent's state changes.
   const [useKeys, setUseKeys] = useState(false)
   const blockedOn = state === 'blocked' ? agent.agent_state?.blocked_reason : null
-  const { dialog, refresh: refreshDialog } = useAgentDialog(
-    agent.id,
-    (blockedOn === 'question' || blockedOn === 'permission') && !useKeys,
-  )
+  const {
+    dialog,
+    refresh: refreshDialog,
+    confirm: confirmDialog,
+  } = useAgentDialog(agent.id, (blockedOn === 'question' || blockedOn === 'permission') && !useKeys)
 
   // A failed pane is replaced at the next turn, so the turn it watches is not
   // invisible; a healthy pane is left alone, because reattaching repaints it.
@@ -274,6 +275,7 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
             setChoice('auto')
             return onAct(action)
           }}
+          confirm={confirmDialog}
           onStep={refreshDialog}
           onUseKeys={() => setUseKeys(true)}
         />

@@ -55,6 +55,25 @@ describe('useAgentDialog', () => {
     expect(result.current.dialog).toBeNull()
   })
 
+  it('confirms a dialog only while the screen still shows it', async () => {
+    get.mockResolvedValue(screenOf(screens.permission))
+    const { result } = renderHook(() => useAgentDialog('t7', true))
+    await waitFor(() => expect(result.current.dialog?.kind).toBe('permission'))
+    const shown = result.current.dialog
+    if (!shown) throw new Error('no dialog')
+
+    await expect(result.current.confirm(shown)).resolves.toBe(true)
+
+    // Someone answered at the machine and a new prompt took its place.
+    get.mockResolvedValue(screenOf(screens.single))
+    let same = true
+    await act(async () => {
+      same = await result.current.confirm(shown)
+    })
+    expect(same).toBe(false)
+    expect(result.current.dialog?.kind).toBe('question')
+  })
+
   it('reads again after a step, and keeps polling while it waits', async () => {
     vi.useFakeTimers()
     get.mockResolvedValue(screenOf(screens.single))

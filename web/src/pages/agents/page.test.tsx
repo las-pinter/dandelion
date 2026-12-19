@@ -84,7 +84,7 @@ function state(overrides: Partial<AgentsState> = {}): AgentsState {
     error: null,
     busy: null,
     refresh: () => undefined,
-    act: async () => undefined,
+    act: async () => true,
     spawn: async () => null,
     ...overrides,
   }
@@ -130,7 +130,7 @@ describe('AgentsPage', () => {
 
   it('runs an action on the selected agent', async () => {
     const user = userEvent.setup()
-    const act = vi.fn<(terminal: string, action: AgentAction) => Promise<void>>()
+    const act = vi.fn<(terminal: string, action: AgentAction) => Promise<boolean>>(async () => true)
     useAgents.mockReturnValue(state({ act }))
 
     render(<AgentsPage />)

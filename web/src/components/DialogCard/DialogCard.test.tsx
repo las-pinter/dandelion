@@ -64,6 +64,35 @@ describe('DialogCard', () => {
     await vi.waitFor(() => expect(order).toEqual(['keys', 'answer']))
   })
 
+  it('stops a free-text answer whose first step was refused, and keeps the text', async () => {
+    const user = userEvent.setup()
+    const onAct = vi.fn<(action: AgentAction) => Promise<boolean>>(async () => false)
+    render(<DialogCard dialog={dialogOf(screens.single)} onAct={onAct} />)
+
+    await user.click(screen.getByRole('button', { name: /Type something else/ }))
+    await user.type(screen.getByLabelText('Your answer'), 'A mango{Enter}')
+
+    await vi.waitFor(() => expect(onAct).toHaveBeenCalledOnce())
+    expect(onAct).toHaveBeenCalledWith({ kind: 'keys', keys: ['4'] })
+    expect(screen.getByLabelText('Your answer')).toHaveValue('A mango')
+  })
+
+  it('sends nothing when the screen no longer shows the dialog', async () => {
+    const user = userEvent.setup()
+    const onAct = vi.fn<(action: AgentAction) => Promise<boolean>>(async () => true)
+    const confirm = vi.fn<(dialog: AgentDialog) => Promise<boolean>>(async () => false)
+    render(<DialogCard dialog={dialogOf(screens.permission)} onAct={onAct} confirm={confirm} />)
+
+    await user.click(screen.getByRole('button', { name: 'Yes' }))
+
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce())
+    expect(confirm.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'permission',
+      detail: ['touch spike-file.txt'],
+    })
+    expect(onAct).not.toHaveBeenCalled()
+  })
+
   it('types straight into a free-text row that is already open', async () => {
     const user = userEvent.setup()
     const { onAct } = setup(screens.typing)
