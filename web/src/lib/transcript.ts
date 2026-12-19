@@ -170,6 +170,61 @@ export function groupRecords(records: TranscriptRecord[], callIds: Set<string>):
   return groups
 }
 
+/** A record as it renders, or a run of tool-call records folded into one row. */
+export type GroupItem =
+  | { kind: 'record'; record: TranscriptRecord }
+  | { kind: 'tools'; calls: number; names: string[]; records: TranscriptRecord[] }
+
+/** The fewest consecutive tool-call records that fold into one row. */
+export const TOOL_RUN_MIN = 3
+
+/** The number of tool calls in a record that shows nothing else, or 0. */
+function toolCalls(record: TranscriptRecord, callIds: Set<string>): number {
+  const visible = record.blocks.filter((block) => isShown(block, callIds))
+  const calls = visible.filter((block) => block.kind === 'tool_use').length
+  const other = visible.some((block) => block.kind !== 'tool_use' && block.kind !== 'thinking')
+  return other ? 0 : calls
+}
+
+/**
+ * A group's records with each run of at least `TOOL_RUN_MIN` tool-call-only
+ * records folded into one item. With `keepTrailing`, a run that ends the group
+ * stays open: it is what the agent is doing now.
+ */
+export function foldToolRuns(
+  records: TranscriptRecord[],
+  callIds: Set<string>,
+  keepTrailing = false,
+): GroupItem[] {
+  const items: GroupItem[] = []
+  let run: TranscriptRecord[] = []
+  let calls = 0
+  const flush = (trailing: boolean) => {
+    if (run.length >= TOOL_RUN_MIN && !(trailing && keepTrailing)) {
+      const names = run.flatMap((record) =>
+        record.blocks.flatMap((block) => (block.kind === 'tool_use' ? [block.name] : [])),
+      )
+      items.push({ kind: 'tools', calls, names: [...new Set(names)], records: run })
+    } else {
+      for (const record of run) items.push({ kind: 'record', record })
+    }
+    run = []
+    calls = 0
+  }
+  for (const record of records) {
+    const count = toolCalls(record, callIds)
+    if (count > 0) {
+      run.push(record)
+      calls += count
+      continue
+    }
+    flush(false)
+    items.push({ kind: 'record', record })
+  }
+  flush(true)
+  return items
+}
+
 /** Short local time from an ISO timestamp, or the raw value when unparsable. */
 export function formatTime(at: string): string {
   const date = new Date(at)

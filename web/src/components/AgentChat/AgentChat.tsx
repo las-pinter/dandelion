@@ -203,7 +203,7 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
     <div className={cn('flex h-[80dvh] min-h-[32rem] flex-col gap-2', className)}>
       <div className={cn('flex min-h-0 flex-1 flex-col', terminalMaximized && 'hidden')}>
         {hasTranscript && claude ? (
-          <TranscriptPanel sessionId={claude.sessionId} className="h-full" />
+          <TranscriptPanel sessionId={claude.sessionId} className="h-full" foldTools={phone} />
         ) : (
           <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">
             No Claude Code session is behind this agent; the live terminal is the whole view.
