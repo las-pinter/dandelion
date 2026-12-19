@@ -64,7 +64,11 @@ export function useAgentDialog(terminal: string, watching: boolean): AgentDialog
         if (!cancelled) setRead({ watch: current, dialog })
       } catch {
         // A failed read says nothing about the screen: the last dialog stays,
-        // and the next poll tries again.
+        // and the next poll tries again. With no read yet there is nothing to
+        // keep, and the card cannot help, so it counts as "no dialog".
+        if (!cancelled) {
+          setRead((last) => (last.watch === current ? last : { watch: current, dialog: null }))
+        }
       }
       if (!cancelled) timer = window.setTimeout(() => void load(), POLL_MS)
     }

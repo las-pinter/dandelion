@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseAgentDialog, type AgentDialog } from '@/lib/agent-dialog'
 import { screens } from '@/lib/agent-dialog.fixtures'
 import type { AgentAction } from '@/lib/agents'
@@ -19,6 +19,10 @@ function setup(text: string) {
   render(<DialogCard dialog={dialogOf(text)} onAct={onAct} onStep={onStep} onUseKeys={onUseKeys} />)
   return { onAct, onStep, onUseKeys }
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('DialogCard', () => {
   it('picks an option with its number key', async () => {
@@ -94,6 +98,26 @@ describe('DialogCard', () => {
     await vi.waitFor(() =>
       expect(screen.getByRole('status')).toHaveTextContent('The prompt changed'),
     )
+  })
+
+  it('lets the changed-prompt notice fade', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(
+      <DialogCard
+        dialog={dialogOf(screens.permission)}
+        onAct={async () => true}
+        confirm={async () => false}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Yes' }))
+    await vi.waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('The prompt changed'),
+    )
+    await act(() => vi.advanceTimersByTimeAsync(6000))
+
+    expect(screen.getByRole('status').textContent).toBe('')
   })
 
   it('types straight into a free-text row that is already open', async () => {
