@@ -131,9 +131,13 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
         }
         if (frame.type === 'error') {
           apply(() => ({ error: frame.message, loading: false }))
-          if (frame.retry === true) {
-            // A fresh session writes its transcript on the first message.
-            // Close so the reconnect loop tries again with backoff.
+          const wasPaging = pagingRef.current
+          pagingRef.current = false
+          if (frame.retry === true || wasPaging) {
+            // Retryable: a fresh session writes its transcript on the first
+            // message. While paging: the error is about that page, not the
+            // transcript. Either way, close so the reconnect loop tries again
+            // with backoff and the next socket starts from a fresh page.
             socket.close()
             return
           }
