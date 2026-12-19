@@ -16,13 +16,15 @@ vi.mock('@/hooks/use-transcript', () => ({
   }),
 }))
 
-const dialogs = vi.hoisted(() => ({ screen: null as string | null }))
+const dialogs = vi.hoisted(() => ({ screen: null as string | null, loaded: true }))
 
 vi.mock('@/hooks/use-agent-dialog', async () => {
   const { parseAgentDialog } = await import('@/lib/agent-dialog')
   return {
     useAgentDialog: (_terminal: string, watching: boolean) => ({
-      dialog: watching && dialogs.screen ? parseAgentDialog(dialogs.screen) : null,
+      dialog:
+        watching && dialogs.loaded && dialogs.screen ? parseAgentDialog(dialogs.screen) : null,
+      loaded: watching && dialogs.loaded,
       refresh: () => undefined,
       confirm: async () => true,
     }),
@@ -36,6 +38,7 @@ vi.mock('@/components/XtermPane/XtermPane', () => ({
 /** A phone-width viewport: every media query of the phone layout matches. */
 beforeEach(() => {
   dialogs.screen = null
+  dialogs.loaded = true
   vi.stubGlobal(
     'matchMedia',
     vi.fn((query: string) => ({
@@ -128,6 +131,33 @@ describe('AgentChat on a phone', () => {
 
     expect(pane('Chat')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('region', { name: 'Question' })).toBeInTheDocument()
+  })
+
+  it('keeps the chat while the first screen read is still out', () => {
+    dialogs.loaded = false
+    const question = withState({ state: 'blocked', blocked_reason: 'question', progress: null })
+    render(<AgentChat agent={question} claude={claude} onAct={onAct()} />)
+
+    expect(pane('Chat')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('brings the terminal forward when the screen shows no dialog it knows', () => {
+    const question = withState({ state: 'blocked', blocked_reason: 'question', progress: null })
+    render(<AgentChat agent={question} claude={claude} onAct={onAct()} />)
+
+    expect(pane('Terminal')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('brings the terminal forward when the owner answers with keys', async () => {
+    const user = userEvent.setup()
+    dialogs.screen = screens.single
+    const question = withState({ state: 'blocked', blocked_reason: 'question', progress: null })
+    render(<AgentChat agent={question} claude={claude} onAct={onAct()} />)
+
+    await user.click(screen.getByRole('button', { name: 'Answer with keys instead' }))
+
+    expect(pane('Terminal')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('form', { name: 'Answer the question' })).toBeInTheDocument()
   })
 
   it('holds a chosen pane until the agent changes state', async () => {

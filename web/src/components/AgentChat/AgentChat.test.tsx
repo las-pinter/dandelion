@@ -31,6 +31,7 @@ vi.mock('@/hooks/use-agent-dialog', async () => {
       if (last?.[0] !== terminal || last[1] !== watching) dialogs.watched.push([terminal, watching])
       return {
         dialog: watching && dialogs.screen ? parseAgentDialog(dialogs.screen) : null,
+        loaded: watching,
         refresh: () => undefined,
         confirm: async () => true,
       }

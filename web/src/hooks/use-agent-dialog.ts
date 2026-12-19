@@ -10,6 +10,11 @@ const SETTLE_MS = 350
 export interface AgentDialogState {
   /** The recognised dialog, or null when there is none or it is not watched. */
   dialog: AgentDialog | null
+  /**
+   * A read of this watch has come back, so a null `dialog` means the screen
+   * shows none, not that it is still unknown.
+   */
+  loaded: boolean
   /** Reads the screen again shortly, after a key changed the dialog. */
   refresh: () => void
   /**
@@ -58,7 +63,8 @@ export function useAgentDialog(terminal: string, watching: boolean): AgentDialog
         const dialog = await readDialog(terminal)
         if (!cancelled) setRead({ watch: current, dialog })
       } catch {
-        if (!cancelled) setRead({ watch: current, dialog: null })
+        // A failed read says nothing about the screen: the last dialog stays,
+        // and the next poll tries again.
       }
       if (!cancelled) timer = window.setTimeout(() => void load(), POLL_MS)
     }
@@ -88,8 +94,10 @@ export function useAgentDialog(terminal: string, watching: boolean): AgentDialog
     [terminal, current],
   )
 
+  const fresh = watching && read.watch === current
   return {
-    dialog: watching && read.watch === current ? read.dialog : null,
+    dialog: fresh ? read.dialog : null,
+    loaded: fresh,
     refresh,
     confirm,
   }

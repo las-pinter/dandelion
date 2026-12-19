@@ -101,7 +101,8 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   const [prompt, setPrompt] = useState('')
   const [choice, setChoice] = useState<'auto' | 'shown' | 'hidden'>('auto')
   // Which pane the owner enlarged over the whole chat; both stay mounted, so
-  // the pane keeps its scroll position and its socket while it is out of view.
+  // the pane keeps its scroll position and its socket while it is out of view
+  // (except on a phone, below, which shows one pane at a time).
   const [maximized, setMaximized] = useState<'transcript' | 'terminal' | null>(null)
   // A failed pane stays dead until it remounts: bumping this reconnects it.
   const [stripAttempt, setStripAttempt] = useState(0)
@@ -120,20 +121,25 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   // agent's state changes.
   const [useKeys, setUseKeys] = useState(false)
   const blockedOn = state === 'blocked' ? agent.agent_state?.blocked_reason : null
+  const cardKind = blockedOn === 'question' || blockedOn === 'permission'
   const {
     dialog,
+    loaded: dialogLoaded,
     refresh: refreshDialog,
     confirm: confirmDialog,
-  } = useAgentDialog(agent.id, (blockedOn === 'question' || blockedOn === 'permission') && !useKeys)
+  } = useAgentDialog(agent.id, cardKind && !useKeys)
 
   // A phone shows one pane at a time: the chat, or the terminal at full
-  // height. The terminal comes forward by itself while the agent waits on
-  // something the cards cannot show, and goes back when that ends; a choice
-  // the owner makes holds until the agent's state changes.
+  // height (so on a phone the hidden pane is unmounted, not kept). The
+  // terminal comes forward by itself while the agent waits on something the
+  // cards cannot show — another kind of wait, the plain keys chosen, or a
+  // screen read that found no dialog — never while the first read is still
+  // out. A choice the owner makes holds until the agent's state changes.
   const phone = useMediaQuery(PHONE_QUERY) && hasTranscript
   const [phoneChoice, setPhoneChoice] = useState<'auto' | 'chat' | 'terminal'>('auto')
-  const phoneView =
-    phoneChoice !== 'auto' ? phoneChoice : state === 'blocked' && !dialog ? 'terminal' : 'chat'
+  const needsTerminal =
+    state === 'blocked' && (!cardKind || useKeys || (dialogLoaded && dialog === null))
+  const phoneView = phoneChoice !== 'auto' ? phoneChoice : needsTerminal ? 'terminal' : 'chat'
 
   const stripShown = phone
     ? phoneView === 'terminal'

@@ -32,6 +32,22 @@ describe('useAgentDialog', () => {
     })
   })
 
+  it('says when the first read is back, and keeps the dialog through a failed read', async () => {
+    vi.useFakeTimers()
+    get.mockResolvedValue(screenOf(screens.single))
+    const { result } = renderHook(() => useAgentDialog('t7', true))
+    expect(result.current.loaded).toBe(false)
+
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(result.current.loaded).toBe(true)
+    expect(result.current.dialog?.kind).toBe('question')
+
+    get.mockRejectedValue(new Error('the backend failed'))
+    await act(() => vi.advanceTimersByTimeAsync(2000))
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(result.current.dialog?.kind).toBe('question')
+  })
+
   it('reads nothing while the agent is not watched', async () => {
     get.mockResolvedValue(screenOf(screens.single))
     const { result } = renderHook(() => useAgentDialog('t7', false))
