@@ -305,10 +305,13 @@ under `target/`: it completes the setup ceremony with a browser virtual
 authenticator, checks the dashboard's live stream, signs in with the password,
 and proves that a document's script cannot reach the API.
 
-Releases are built by CI from a `v*` tag: the workflow runs the full gate,
-then attaches the binary and its checksum to the GitHub release. A tag carries
-its notes in `docs/release-notes/<tag>.md`; a tag without that file fails the
-publish job rather than shipping generated filler.
+Releases are built by CI from a `v*` tag on `main`; a tag on any other branch
+fails before the build. The workflow runs the full gate, then attaches the
+binary and its checksum to the GitHub release with a signed build provenance
+attestation. Check a downloaded binary with
+`gh attestation verify dandelion-<tag>-linux-x86_64 --repo las-pinter/dandelion`.
+A tag carries its notes in `docs/release-notes/<tag>.md`; a tag without that
+file fails the publish job rather than shipping generated filler.
 
 ## Documentation
 
