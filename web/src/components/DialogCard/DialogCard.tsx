@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -26,6 +26,9 @@ export interface DialogCardProps {
   /** Switches to the plain key controls. */
   onUseKeys?: () => void
 }
+
+/** How long the "prompt changed" notice stays. */
+const NOTICE_MS = 6000
 
 const keysFor = (option: DialogOption): AgentAction => ({
   kind: 'keys',
@@ -100,6 +103,14 @@ export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: 
   // The last tap found a different prompt on the screen and sent nothing.
   const [changed, setChanged] = useState(false)
   const locked = busy || pending
+
+  // The notice is about the tap just made; it fades once the new prompt has
+  // had time to be read.
+  useEffect(() => {
+    if (!changed) return
+    const timer = window.setTimeout(() => setChanged(false), NOTICE_MS)
+    return () => window.clearTimeout(timer)
+  }, [changed])
   const fieldId = useId()
 
   // Resolves to whether every step was sent. Nothing is sent when the screen
@@ -272,11 +283,10 @@ export function DialogCard({ dialog, busy, onAct, confirm, onStep, onUseKeys }: 
         </form>
       )}
 
-      {changed && (
-        <p role="status" className="text-xs text-status-waiting">
-          The prompt changed before the tap was sent. Check it and tap again.
-        </p>
-      )}
+      {/* Always mounted, so the notice is announced when its text appears. */}
+      <p role="status" className={cn('text-xs text-status-waiting', !changed && 'sr-only')}>
+        {changed ? 'The prompt changed before the tap was sent. Check it and tap again.' : ''}
+      </p>
 
       {onUseKeys && (
         <Button size="sm" variant="quiet" className="self-start" onClick={onUseKeys}>
