@@ -25,9 +25,15 @@ pub(crate) async fn subscribe(
     client: &ClassicClient,
     filter: &TerminalFilter,
 ) -> Result<EventStream, TerminalError> {
+    // The subscription names each known pane for status changes, so it needs a
+    // snapshot first. A change between that snapshot and the subscription would
+    // be lost, so the resync comes from a second snapshot taken once the
+    // subscription is open: every later change is in the stream, in order.
+    let panes = client.snapshot().await?;
+    let (reader, _id) = client
+        .subscribe_connection(subscription_list(&panes))
+        .await?;
     let snapshot = client.snapshot().await?;
-    let subscriptions = subscription_list(&snapshot);
-    let (reader, _id) = client.subscribe_connection(subscriptions).await?;
 
     let (sender, receiver) = mpsc::channel(CHANNEL_CAPACITY);
     let terminals = map::snapshot_terminals(&snapshot)
@@ -265,6 +271,40 @@ mod tests {
             }));
             let id = request["id"].as_str().expect("id");
             reply(&mut second, id, json!({"type": "subscription_started"})).await;
+
+            // The resync snapshot, taken after the subscription opened, has a
+            // pane created after the first snapshot.
+            let (third, _) = listener.accept().await.expect("resync snapshot accept");
+            let (third, request) = read_request(third).await;
+            let mut third = third;
+            assert_eq!(request["method"], "session.snapshot");
+            let id = request["id"].as_str().expect("id");
+            reply(
+                &mut third,
+                id,
+                json!({
+                    "type": "session_snapshot",
+                    "snapshot": {
+                        "version": "0.9.5", "protocol": 22,
+                        "workspaces": [], "tabs": [], "agents": [], "layouts": [],
+                        "panes": [
+                            {
+                                "pane_id": "w1:p1", "workspace_id": "w1",
+                                "tab_id": "w1:t1", "agent": "claude",
+                                "agent_status": "idle", "cwd": "/home/dev"
+                            },
+                            {
+                                "pane_id": "w1:p2", "workspace_id": "w1",
+                                "tab_id": "w1:t1", "agent_status": "unknown",
+                                "cwd": "/home/dev"
+                            }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            drop(third);
+
             for frame in [
                 json!({
                     "event": "pane.agent_status_changed",
@@ -300,8 +340,12 @@ mod tests {
         let BackendEvent::Resync(resync) = first else {
             panic!("expected snapshot")
         };
-        assert_eq!(resync.terminals.len(), 1);
-        assert_eq!(resync.terminals[0].id.as_str(), "w1:p1");
+        let ids: Vec<&str> = resync
+            .terminals
+            .iter()
+            .map(|terminal| terminal.id.as_str())
+            .collect();
+        assert_eq!(ids, ["w1:p1", "w1:p2"], "the resync is the later snapshot");
 
         let status = timeout(Duration::from_secs(2), stream.next())
             .await
