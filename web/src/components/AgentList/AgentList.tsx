@@ -8,7 +8,9 @@ import {
   type AgentInfo,
   type ClaudeAgent,
 } from '@/lib/agents'
+import { PHONE_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { SELECT_ROW_CLASS } from '@/lib/row-control'
+import { cn } from '@/lib/utils'
 
 export interface AgentListProps {
   agents: AgentInfo[]
@@ -21,9 +23,12 @@ export interface AgentListProps {
 
 /** Every agent the backend reports, with its state and working directory. */
 export function AgentList({ agents, unmanaged = [], selectedId, onSelect }: AgentListProps) {
+  // A phone drops the Directory column and shows the folder under the name,
+  // so the state column is never cut off.
+  const phone = useMediaQuery(PHONE_QUERY)
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[40rem] text-left text-sm">
+      <table className={cn('w-full text-left text-sm', !phone && 'min-w-[40rem]')}>
         <caption className="sr-only">Live agents</caption>
         <thead className="bg-muted/60 text-xs font-medium text-muted-foreground">
           <tr className="border-b">
@@ -33,9 +38,11 @@ export function AgentList({ agents, unmanaged = [], selectedId, onSelect }: Agen
             <th scope="col" className="py-2 pr-3 font-medium">
               State
             </th>
-            <th scope="col" className="py-2 font-medium">
-              Directory
-            </th>
+            {!phone && (
+              <th scope="col" className="py-2 font-medium">
+                Directory
+              </th>
+            )}
           </tr>
         </thead>
         <tbody className="divide-y">
@@ -57,6 +64,7 @@ export function AgentList({ agents, unmanaged = [], selectedId, onSelect }: Agen
                 <span className="block text-xs text-muted-foreground">
                   {agent.agent_kind ?? 'agent'} · {agent.id}
                 </span>
+                {phone && <Folder cwd={agent.cwd} />}
               </td>
               <td className="py-2 pr-3">
                 <StatusPill status={uiStatus(agent)} />
@@ -66,9 +74,11 @@ export function AgentList({ agents, unmanaged = [], selectedId, onSelect }: Agen
                   </span>
                 )}
               </td>
-              <td className="max-w-[20rem] truncate py-2 font-mono text-xs text-muted-foreground">
-                {agent.cwd ?? '—'}
-              </td>
+              {!phone && (
+                <td className="max-w-[20rem] truncate py-2 font-mono text-xs text-muted-foreground">
+                  {agent.cwd ?? '—'}
+                </td>
+              )}
             </tr>
           ))}
           {unmanaged.map((session) => (
@@ -86,13 +96,16 @@ export function AgentList({ agents, unmanaged = [], selectedId, onSelect }: Agen
                   {session.agent ?? 'agent'} · {session.sessionId.slice(0, 8)} ·{' '}
                   <span className="text-status-waiting">unmanaged</span>
                 </span>
+                {phone && <Folder cwd={session.cwd} />}
               </td>
               <td className="py-2 pr-3">
                 <StatusPill status={claudeUiStatus(session)} />
               </td>
-              <td className="max-w-[20rem] truncate py-2 font-mono text-xs text-muted-foreground">
-                {session.cwd || '—'}
-              </td>
+              {!phone && (
+                <td className="max-w-[20rem] truncate py-2 font-mono text-xs text-muted-foreground">
+                  {session.cwd || '—'}
+                </td>
+              )}
             </tr>
           ))}
           {agents.length === 0 && unmanaged.length === 0 && (
@@ -106,4 +119,10 @@ export function AgentList({ agents, unmanaged = [], selectedId, onSelect }: Agen
       </table>
     </div>
   )
+}
+
+/** The working folder under the name, where a phone has no Directory column. */
+function Folder({ cwd }: { cwd?: string | null }) {
+  if (!cwd) return null
+  return <span className="block font-mono text-xs break-all text-muted-foreground">{cwd}</span>
 }

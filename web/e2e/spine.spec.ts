@@ -115,7 +115,7 @@ test('an unauthenticated visitor signs in with the password', async ({ page }) =
 })
 
 /** Answers `/api/agents` with one synthetic agent, so no backend is needed. */
-async function stubAgents(page: Page, blocked: 'question' | null) {
+async function stubAgents(page: Page, blocked: 'question' | null, cwd = '/tmp') {
   await page.route('**/api/agents', async (route) => {
     if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
@@ -126,7 +126,7 @@ async function stubAgents(page: Page, blocked: 'question' | null) {
       {
         id: 'stub1',
         title: 'stub agent',
-        cwd: '/tmp',
+        cwd,
         labels: {},
         agent_kind: 'claude-code',
         agent_state: {
@@ -144,7 +144,7 @@ async function stubAgents(page: Page, blocked: 'question' | null) {
       {
         terminal: 'stub1',
         sessionId: '0f3c2b1a-aaaa-bbbb-cccc-0123456789ab',
-        cwd: '/tmp',
+        cwd,
         name: 'stub',
         agent: null,
         version: '2.1.330',
@@ -257,6 +257,65 @@ test('the agent card holds its composer at every size', async ({ page }) => {
   expect((await pane.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(839 * 0.6)
   await page.getByRole('button', { name: 'Chat', exact: true }).click()
   expect((await log.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(839 * 0.6)
+})
+
+/**
+ * A touch phone: the agent list fits the width with a long folder, and every
+ * button a finger can reach in the list and the card is at least 40 px tall.
+ */
+test.describe('agents on a touch phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 412, height: 839 } })
+
+  test('the list fits and every control takes a finger', async ({ page }) => {
+    await page.goto('/')
+    await expect(page).toHaveURL(/\/login$/)
+    await page.getByLabel('Password').fill(PASSWORD)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
+
+    const folder = '/home/dev/projects/a-rather-long-workspace-name/with/several/nested/folders'
+    const heights = (locator: Locator) =>
+      locator
+        .filter({ visible: true })
+        .evaluateAll((elements) =>
+          elements.map(
+            (element) =>
+              `${element.textContent?.trim() || element.getAttribute('aria-label')}: ${element.getBoundingClientRect().height}`,
+          ),
+        )
+    const short = (rows: string[]) => rows.filter((row) => Number(row.split(': ').pop()) < 39.5)
+
+    for (const blocked of ['question', null] as const) {
+      await stubAgents(page, blocked, folder)
+      await page.goto('/agents')
+      const table = page.getByRole('table', { name: 'Live agents' })
+      await expect(table.getByText(folder)).toBeVisible()
+      // The table scrolls inside its own box, so that box is what must not
+      // be wider than the screen gives it.
+      const overflow = await table.evaluate((element) => {
+        const box = element.parentElement
+        return box ? box.scrollWidth - box.clientWidth : 1
+      })
+      expect(overflow).toBeLessThanOrEqual(0)
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+      ).toBeLessThanOrEqual(0)
+      expect(short(await heights(table.getByRole('button')))).toEqual([])
+
+      await page.getByRole('button', { name: 'stub agent' }).click()
+      const card = page
+        .locator('section')
+        .filter({ has: page.getByRole('button', { name: 'Full screen' }) })
+      await expect(card.getByRole('group', { name: 'Pane' })).toBeVisible()
+      expect(short(await heights(card.getByRole('button')))).toEqual([])
+      // Taller buttons must not push the bar under the card's border.
+      const bar = blocked
+        ? page.getByRole('form', { name: 'Answer the question' })
+        : page.getByRole('button', { name: 'Send' }).locator('xpath=ancestor::form[1]')
+      await expectInside(bar)
+    }
+  })
 })
 
 test('a document renders in an opaque-origin sandbox that cannot reach the API', async ({

@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { Panel } from '@/components/Panel/Panel'
 import { PHONE_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { cn } from '@/lib/utils'
 import { SessionFacts } from './SessionFacts'
 import {
   agentLabel,
@@ -119,11 +120,12 @@ export function AgentDetail({ agent, claude, busy, onAct }: AgentDetailProps) {
       // the composer outside the border; it is taller from `md` up because the
       // strip's 280 px floor holds there and not on a phone, and because the
       // answer bar's wrapped button row is the tallest thing the card holds.
-      className={
-        expanded
-          ? undefined
-          : 'flex h-[calc(100svh-var(--app-scroll-offset)-var(--app-tab-bar))] flex-col max-md:min-h-[26rem] md:min-h-[42rem]'
-      }
+      // A finger needs a taller target than a mouse pointer.
+      className={cn(
+        'pointer-coarse:[&_button]:min-h-10',
+        !expanded &&
+          'flex h-[calc(100svh-var(--app-scroll-offset)-var(--app-tab-bar))] flex-col max-md:min-h-[26rem] md:min-h-[42rem]',
+      )}
       actions={
         !expanded && (
           <Button ref={trigger} size="xs" variant="outline" onClick={() => setExpanded(true)}>
