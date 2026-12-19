@@ -22,6 +22,7 @@ pub mod shutdown;
 pub mod state;
 pub mod static_files;
 pub mod storage;
+pub mod supervisor;
 pub mod terminal;
 pub mod transcript;
 pub mod ws;

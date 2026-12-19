@@ -2,24 +2,31 @@
 
 use std::time::Duration;
 
-use crate::{auth::session::now_millis, state::AppState};
+use crate::{
+    auth::session::now_millis,
+    state::AppState,
+    supervisor::{Restart, supervise},
+};
 
 /// How often the housekeeping pass runs; the first pass runs at start.
 const INTERVAL: Duration = Duration::from_hours(1);
 
 /// Starts the housekeeping task on the current runtime.
 ///
-/// The task is detached: it stops when the runtime shuts down. A failed pass
-/// is logged and retried on the next tick.
+/// The task is supervised: it stops when the runtime shuts down. A failed
+/// pass is logged and retried on the next tick.
 pub fn spawn(state: AppState) {
-    drop(tokio::spawn(async move {
-        let mut tick = tokio::time::interval(INTERVAL);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tick.tick().await;
-            run_once(&state).await;
+    supervise("maintenance", Restart::Always, move || {
+        let state = state.clone();
+        async move {
+            let mut tick = tokio::time::interval(INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                run_once(&state).await;
+            }
         }
-    }));
+    });
 }
 
 /// One housekeeping pass.

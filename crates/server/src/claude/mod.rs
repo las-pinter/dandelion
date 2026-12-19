@@ -15,7 +15,11 @@ use serde::Serialize;
 use serde_json::json;
 use utoipa::ToSchema;
 
-use crate::{agents::TOPIC, state::AppState};
+use crate::{
+    agents::TOPIC,
+    state::AppState,
+    supervisor::{Restart, supervise},
+};
 
 /// How often the monitor rescans the session registry.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -240,27 +244,31 @@ pub fn spawn_monitor(state: AppState) {
     if !state.claude.is_enabled() {
         return;
     }
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(SCAN_INTERVAL);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tick.tick().await;
-        loop {
-            tick.tick().await;
-            let monitor = state.claude.clone();
-            let changed = match tokio::task::spawn_blocking(move || monitor.refresh()).await {
-                Ok(changed) => changed,
-                Err(error) => {
-                    tracing::warn!(%error, "a Claude scan failed");
-                    false
-                }
-            };
-            if changed {
-                // The browser refetches the snapshot on any agents event; the
-                // payload only names the source.
-                let _ = state.hub.publish(TOPIC, json!({ "kind": "claude" }));
-            }
-        }
+    supervise("claude monitor", Restart::Always, move || {
+        scan_forever(state.clone())
     });
+}
+
+async fn scan_forever(state: AppState) {
+    let mut tick = tokio::time::interval(SCAN_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        let monitor = state.claude.clone();
+        let changed = match tokio::task::spawn_blocking(move || monitor.refresh()).await {
+            Ok(changed) => changed,
+            Err(error) => {
+                tracing::warn!(%error, "a Claude scan failed");
+                false
+            }
+        };
+        if changed {
+            // The browser refetches the snapshot on any agents event; the
+            // payload only names the source.
+            let _ = state.hub.publish(TOPIC, json!({ "kind": "claude" }));
+        }
+    }
 }
 
 #[cfg(test)]

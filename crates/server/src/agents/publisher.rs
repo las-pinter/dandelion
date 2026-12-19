@@ -12,7 +12,10 @@ use dandelion_terminals::{BackendEvent, TerminalError, TerminalFilter};
 use serde_json::json;
 
 use super::TOPIC;
-use crate::state::AppState;
+use crate::{
+    state::AppState,
+    supervisor::{Restart, supervise},
+};
 
 /// How long to wait before resubscribing after the backend went away, and
 /// before rechecking for a backend that has not appeared yet.
@@ -29,49 +32,53 @@ pub fn spawn_publisher(state: AppState) {
 /// production wait is seconds. Production code calls [`spawn_publisher`].
 #[doc(hidden)]
 pub fn spawn_publisher_with(state: AppState, retry: Duration) {
-    tokio::spawn(async move {
-        loop {
-            let Some(backend) = state.agents.backend() else {
-                tokio::time::sleep(retry).await;
-                continue;
-            };
-            match backend.subscribe(&TerminalFilter::all()).await {
-                Ok(mut stream) => {
-                    while let Some(event) = stream.next().await {
-                        match event {
-                            Ok(BackendEvent::Resync(resync)) => {
-                                let payload = json!({
-                                    "kind": "resync",
-                                    "terminals": resync.terminals,
-                                });
-                                let _ = state.hub.publish(TOPIC, payload);
-                            }
-                            Ok(BackendEvent::Terminal(event)) => {
-                                let payload = json!({
-                                    "kind": "terminal",
-                                    "terminal": event.terminal,
-                                    "change": event.change,
-                                });
-                                let _ = state.hub.publish(TOPIC, payload);
-                            }
-                            Ok(BackendEvent::Heartbeat { .. }) => {}
-                            // One event this build cannot read is skipped;
-                            // only a dead stream is worth reconnecting.
-                            Err(TerminalError::Json(error)) => {
-                                tracing::warn!(%error, "skipping an unreadable agent event");
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "agent event stream failed");
-                                break;
-                            }
+    supervise("agent publisher", Restart::Always, move || {
+        publish_forever(state.clone(), retry)
+    });
+}
+
+async fn publish_forever(state: AppState, retry: Duration) {
+    loop {
+        let Some(backend) = state.agents.backend() else {
+            tokio::time::sleep(retry).await;
+            continue;
+        };
+        match backend.subscribe(&TerminalFilter::all()).await {
+            Ok(mut stream) => {
+                while let Some(event) = stream.next().await {
+                    match event {
+                        Ok(BackendEvent::Resync(resync)) => {
+                            let payload = json!({
+                                "kind": "resync",
+                                "terminals": resync.terminals,
+                            });
+                            let _ = state.hub.publish(TOPIC, payload);
+                        }
+                        Ok(BackendEvent::Terminal(event)) => {
+                            let payload = json!({
+                                "kind": "terminal",
+                                "terminal": event.terminal,
+                                "change": event.change,
+                            });
+                            let _ = state.hub.publish(TOPIC, payload);
+                        }
+                        Ok(BackendEvent::Heartbeat { .. }) => {}
+                        // One event this build cannot read is skipped;
+                        // only a dead stream is worth reconnecting.
+                        Err(TerminalError::Json(error)) => {
+                            tracing::warn!(%error, "skipping an unreadable agent event");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "agent event stream failed");
+                            break;
                         }
                     }
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "cannot subscribe to agent events");
-                }
             }
-            tokio::time::sleep(retry).await;
+            Err(error) => {
+                tracing::warn!(%error, "cannot subscribe to agent events");
+            }
         }
-    });
+        tokio::time::sleep(retry).await;
+    }
 }
