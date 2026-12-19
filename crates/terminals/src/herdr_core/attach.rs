@@ -1,7 +1,7 @@
 //! herdr-core framed attach: handshake, frame relay and CREDIT flow control.
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -53,9 +53,12 @@ pub(crate) async fn attach(
 
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let read = timeout(CALL_TIMEOUT, reader.read_line(&mut line))
-        .await
-        .map_err(|_| TerminalError::Timeout)??;
+    let read = timeout(
+        CALL_TIMEOUT,
+        crate::util::read_bounded_line(&mut reader, &mut line),
+    )
+    .await
+    .map_err(|_| TerminalError::Timeout)??;
     if read == 0 {
         return Err(TerminalError::Protocol(
             "core closed the connection during the framed hello".into(),

@@ -285,7 +285,23 @@ return CREDIT as bytes are forwarded, map xterm `onData`/`onResize` to DATA/RESI
 | Kill / remove | `terminal.kill`, `terminal.rm` | yes (CLI kill, raw rm) |
 | Labels | `terminal.label` | yes (CLI, probe) |
 | Templates list | `templates.list` | yes (empty) |
-| herdr-app layout | `doc.get herdr-app` | yes (read-only, structure only) |
+| herdr-app layout | `doc.get` / `doc.set herdr-app` | read live; write structure matched |
+
+### herdr-app placement
+
+Dandelion places a spawned terminal in the doc `herdr-app` and tags it; that is
+how the GUI shows a terminal Dandelion created. The doc is
+`{"spaces":[{id,name,folder,tabs:[{id,name,root}]}]}`, and a tab root is a row
+of blocks `{type:"block",id,size:{weight},content:{terminal}}`. Ids use the
+prefixes `sp`, `tb` and `p` plus 32 hex characters.
+
+The write is a compare-and-set with the version from `doc.get`; a `conflict`
+re-reads and retries. The terminal gets `herdr.space`, `herdr.tab` and `where`
+labels (`"<space> / <tab number>"`); `herdr.seen` is left to herdr-app. A space
+matches by exact folder first, then by a project-name match on the folder's
+basename; when neither matches, Dandelion creates one named after the folder.
+A trailing separator on the folder is not normalized, so `/home/dev/` does not
+match a space rooted at `/home/dev`.
 
 ## Open questions
 
@@ -299,6 +315,7 @@ return CREDIT as bytes are forwarded, map xterm `onData`/`onResize` to DATA/RESI
 5. Framed-mode event channel (credit on JSON lines) is untested; plain mode worked for a long-lived subscriber.
    `terminal.put` (file beside a terminal, e.g. a pasted image) is untested.
 6. Template launches and real agent readiness (`first_message`, 60 s ready gate) are unverified.
-7. Should Dandelion set its own labels (for example `dandelion.*`) or a doc to coexist with herdr-app's `herdr.*` labels?
+7. Resolved (2026-11-30): Dandelion writes the existing `herdr-app` doc and uses
+   herdr-app's own labels for a spawned terminal; it adds no `dandelion.*` labels.
 8. Access control: the socket is mode 0775 in a 0700 directory, and any process of user `dev` has full control.
    Dandelion's web layer must add its own authentication.

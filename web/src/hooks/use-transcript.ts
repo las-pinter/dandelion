@@ -91,7 +91,6 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
       socketRef.current = socket
       socket.addEventListener('open', () => {
         opened = true
-        retries = 0
       })
       socket.addEventListener('message', (event) => {
         if (stopped) return
@@ -109,6 +108,7 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
         }
         if (frame.type === 'page') {
           liveRef.current = 0
+          retries = 0
           apply(() => ({
             records: frame.records,
             hasEarlier: frame.hasEarlier,
@@ -130,8 +130,18 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
           return
         }
         if (frame.type === 'error') {
-          fatalRef.current = true
           apply(() => ({ error: frame.message, loading: false }))
+          const wasPaging = pagingRef.current
+          pagingRef.current = false
+          if (frame.retry === true || wasPaging) {
+            // Retryable: a fresh session writes its transcript on the first
+            // message. While paging: the error is about that page, not the
+            // transcript. Either way, close so the reconnect loop tries again
+            // with backoff and the next socket starts from a fresh page.
+            socket.close()
+            return
+          }
+          fatalRef.current = true
         }
       })
       socket.addEventListener('close', () => {

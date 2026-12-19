@@ -11,6 +11,7 @@
 mod backend;
 mod publisher;
 pub mod routes;
+mod spawn;
 mod ws;
 
 pub use backend::spawn_backend_retry;
@@ -21,8 +22,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use dandelion_terminals::{
     AttachMode, AttachOptions, AttachSession, BackendDescriptor, KeyName, ReadOptions, ScreenText,
-    SendOptions, SpawnSpec, TerminalBackend, TerminalError, TerminalFilter, TerminalId,
-    TerminalInfo, TerminalSize,
+    SendOptions, TerminalBackend, TerminalError, TerminalFilter, TerminalId, TerminalInfo,
+    TerminalSize,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -157,9 +158,28 @@ pub enum AgentsError {
     /// An action arrived that needs a person's eye first.
     #[error("the agent is waiting on a permission prompt")]
     Blocked,
+    /// The spawned command ended before it could run as an agent.
+    #[error("{message}")]
+    Exited {
+        /// The message shown to the caller.
+        message: String,
+    },
     /// The backend refused or failed.
     #[error(transparent)]
     Backend(#[from] TerminalError),
+}
+
+impl AgentsError {
+    /// A spawn that ended before the agent could run.
+    fn exited(code: Option<i32>) -> Self {
+        let message = match code {
+            Some(0) => "the command finished without starting an agent".to_owned(),
+            Some(127) => "the command was not found (exit code 127)".to_owned(),
+            Some(code) => format!("the command exited immediately with code {code}"),
+            None => "the command exited immediately".to_owned(),
+        };
+        Self::Exited { message }
+    }
 }
 
 /// The backend in force.
@@ -331,18 +351,22 @@ impl Agents {
 
     /// Starts an agent terminal in a directory.
     ///
+    /// The line runs through the owner's interactive, non-login shell, so a
+    /// function or alias from their rc files works the same here as in a
+    /// terminal window. An rc file that changes directory can move the command
+    /// away from `cwd`.
+    ///
     /// # Errors
     ///
-    /// Returns [`AgentsError::Unavailable`] without a backend and the
-    /// backend's error when the spawn fails.
+    /// Returns [`AgentsError::Unavailable`] without a backend,
+    /// [`AgentsError::Exited`] when the command ends before the grace period,
+    /// and the backend's error when the spawn fails.
     pub async fn spawn(&self, request: &SpawnAgentRequest) -> Result<TerminalInfo, AgentsError> {
         let backend = self.backend().ok_or(AgentsError::Unavailable)?;
-        let mut spec = SpawnSpec::new().line(request.line.clone());
-        spec.cwd.clone_from(&request.cwd);
-        if let Some(name) = &request.name {
-            spec.name = Some(name.clone());
-        }
-        Ok(backend.spawn(&spec).await?)
+        let info = backend.spawn(&spawn::spec(request)).await?;
+        let info = spawn::watch_started(backend.as_ref(), info).await?;
+        spawn::place(backend.as_ref(), &info, request).await;
+        Ok(info)
     }
 
     /// Opens the observe attach session for one agent.
@@ -391,6 +415,7 @@ pub(crate) fn error_code_and_status(error: &AgentsError) -> (&'static str, axum:
         | AgentsError::Backend(TerminalError::Blocked(_) | TerminalError::StatusMismatch(_)) => {
             ("agent_blocked", StatusCode::CONFLICT)
         }
+        AgentsError::Exited { .. } => ("exited", StatusCode::UNPROCESSABLE_ENTITY),
         AgentsError::Backend(TerminalError::ReadOnly(_) | TerminalError::Unsupported(_)) => {
             ("unsupported", StatusCode::CONFLICT)
         }

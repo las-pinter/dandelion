@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
@@ -101,9 +101,12 @@ impl CoreClient {
         stream.flush().await?;
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
-        let read = timeout(deadline, reader.read_line(&mut line))
-            .await
-            .map_err(|_| TerminalError::Timeout)??;
+        let read = timeout(
+            deadline,
+            crate::util::read_bounded_line(&mut reader, &mut line),
+        )
+        .await
+        .map_err(|_| TerminalError::Timeout)??;
         if read == 0 {
             return Err(TerminalError::Protocol(
                 "core closed the connection without an answer".into(),

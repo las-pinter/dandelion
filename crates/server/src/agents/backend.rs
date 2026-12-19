@@ -13,7 +13,10 @@ use dandelion_terminals::{
 use serde_json::json;
 
 use super::TOPIC;
-use crate::state::AppState;
+use crate::{
+    state::AppState,
+    supervisor::{Restart, supervise},
+};
 
 /// First wait before the retry probes again.
 const FIRST_WAIT: Duration = Duration::from_secs(5);
@@ -50,18 +53,23 @@ pub fn spawn_backend_retry(state: AppState) {
 /// Starts the retry with given waits and probe; tests pass a fake probe.
 fn spawn_backend_retry_with<F, Fut>(state: AppState, first: Duration, max: Duration, probe: F)
 where
-    F: FnMut() -> Fut + Send + 'static,
+    F: FnMut() -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Option<Arc<dyn TerminalBackend>>> + Send,
 {
     if state.agents.backend().is_some() {
         return;
     }
     tracing::info!("no terminal backend yet; retrying in the background");
-    tokio::spawn(async move {
-        retry_until_available(first, max, probe, |backend| {
-            adopt(&state, backend);
-        })
-        .await;
+    // It ends once a backend is adopted; only a panic starts it again.
+    supervise("backend retry", Restart::OnPanic, move || {
+        let state = state.clone();
+        let probe = probe.clone();
+        async move {
+            retry_until_available(first, max, probe, |backend| {
+                adopt(&state, backend);
+            })
+            .await;
+        }
     });
 }
 

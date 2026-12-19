@@ -269,6 +269,15 @@ impl AuthStore {
         Ok(())
     }
 
+    /// Deletes every expired session and returns how many.
+    pub async fn delete_expired_sessions(&self, now: i64) -> Result<u64, StoreError> {
+        let result = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Deletes every session of a user.
     pub async fn delete_sessions(&self, user_id: &str) -> Result<(), StoreError> {
         sqlx::query("DELETE FROM sessions WHERE user_id = ?")
@@ -336,14 +345,42 @@ impl AuthStore {
         Ok(result.rows_affected() == 1)
     }
 
-    /// Records one failed login attempt.
-    pub async fn record_failure(&self, source: &str, now: i64) -> Result<(), StoreError> {
-        sqlx::query("INSERT INTO login_failures (source, occurred_at) VALUES (?, ?)")
+    /// Records one failed login attempt with the factor that failed.
+    pub async fn record_failure(
+        &self,
+        source: &str,
+        factor: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO login_failures (source, factor, occurred_at) VALUES (?, ?, ?)")
             .bind(source)
+            .bind(factor)
             .bind(now)
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Counts failures of one factor, from every source, since a timestamp.
+    pub async fn factor_failures_since(&self, factor: &str, since: i64) -> Result<i64, StoreError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM login_failures WHERE factor = ? AND occurred_at > ?",
+        )
+        .bind(factor)
+        .bind(since)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count)
+    }
+
+    /// Returns the newest failure timestamp of one factor, from any source.
+    pub async fn last_factor_failure(&self, factor: &str) -> Result<Option<i64>, StoreError> {
+        let last: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(occurred_at) FROM login_failures WHERE factor = ?")
+                .bind(factor)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(last)
     }
 
     /// Counts failures for one source since a timestamp.

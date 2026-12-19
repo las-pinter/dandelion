@@ -10,6 +10,9 @@ WorkingDirectory=%h
 EnvironmentFile=-%h/.config/dandelion/env
 Restart=always
 RestartSec=5
+# A clean stop takes well under a second: open WebSockets do not hold the
+# graceful shutdown. Bound a stuck stop instead of waiting the default 90 s.
+TimeoutStopSec=15
 
 [Install]
 WantedBy=default.target

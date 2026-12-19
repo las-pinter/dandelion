@@ -78,7 +78,11 @@ test('the app runs under its policy and keeps a saved theme', async ({ page }) =
 
   const response = await page.goto('/')
   expect(response?.headers()['referrer-policy']).toBe('no-referrer')
-  expect(response?.headers()['content-security-policy']).toContain("font-src 'self' data:")
+  expect(response?.headers()['x-content-type-options']).toBe('nosniff')
+  const policy = response?.headers()['content-security-policy'] ?? ''
+  expect(policy).toContain("font-src 'self' data:")
+  expect(policy).toContain("connect-src 'self';")
+  expect(policy).toContain("form-action 'self'")
 
   await page.evaluate(() => localStorage.setItem('dandelion-theme', 'light'))
   await page.reload()

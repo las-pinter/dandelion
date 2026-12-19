@@ -416,6 +416,12 @@ async fn the_socket_carries_output_input_and_resize() {
         }),
         "the socket close is audited"
     );
+    assert!(
+        records
+            .iter()
+            .any(|record| record.action == "terminal.attach"),
+        "taking the shell's socket is audited"
+    );
 }
 
 #[tokio::test]

@@ -260,6 +260,69 @@ describe('useTranscript reconnection', () => {
     }
   })
 
+  it('reconnects while the transcript is not written yet', () => {
+    vi.useFakeTimers()
+    try {
+      renderHook(() => useTranscript('session-1'))
+      const socket = socketAt()
+
+      act(() =>
+        socket.message({
+          type: 'error',
+          message: 'no readable transcript for this session',
+          retry: true,
+        }),
+      )
+      act(() => socket.emit('close', {}))
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+
+      expect(FakeSocket.instances).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers from an error answering an earlier-page request', () => {
+    vi.useFakeTimers()
+    try {
+      const { result } = renderHook(() => useTranscript('session-1'))
+      const first = socketAt()
+      act(() =>
+        first.message({
+          type: 'page',
+          records: [{ role: 'assistant', blocks: [{ kind: 'text', text: 'newer' }] }],
+          start: 10,
+          hasEarlier: true,
+        }),
+      )
+      act(() => result.current.loadEarlier())
+
+      act(() => first.message({ type: 'error', message: 'cannot read an earlier page' }))
+      act(() => first.emit('close', {}))
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+
+      expect(FakeSocket.instances).toHaveLength(2)
+      const second = socketAt(1)
+      act(() =>
+        second.message({
+          type: 'page',
+          records: [{ role: 'assistant', blocks: [{ kind: 'text', text: 'newer' }] }],
+          start: 10,
+          hasEarlier: true,
+        }),
+      )
+      expect(result.current.error).toBeNull()
+      act(() => result.current.loadEarlier())
+      expect(second.sent).toEqual([JSON.stringify({ type: 'earlier' })])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('stops after a fatal error frame', () => {
     vi.useFakeTimers()
     try {

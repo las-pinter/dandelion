@@ -57,16 +57,17 @@ The Terminal page opens a shell as the server account, one per terminal tab,
 rendered with xterm.js (loaded only when that page needs it). The shell runs on
 a real pseudo-terminal: raw bytes ride a dedicated WebSocket in binary frames,
 and resizes arrive as small JSON control frames. A shell lives only as long as
-its socket, so closing the tab, the browser, or the session ends it; opening
-and closing are audited, the typed input never is. At most eight shells may be
-open at once.
+its socket, so closing the tab, the browser, or the session ends it; opening,
+attaching, and closing are audited, the typed input never is. At most eight
+shells may be open at once.
 
 ### Agents
 
 The Agents page lists live agents from herdr-core (classic herdr is the
 fallback), shows each one's state and blocked reason, streams its pane over a
 dedicated socket, and sends a prompt, approves or denies a waiting prompt,
-interrupts, kills, or starts a new agent in a working directory.
+interrupts, kills, or starts a new agent in a working directory. A spawned
+agent is also placed in herdr-app's layout, so its GUI shows the terminal.
 
 A selected agent is one chat surface: the transcript as history, the live
 terminal strip where the turn happens, and the prompt at the bottom. The strip
@@ -182,7 +183,8 @@ The data directory is chosen in this order: `--data-dir`,
 `DANDELION_DATA_DIR`, `$XDG_DATA_HOME/dandelion`, then
 `~/.local/share/dandelion`. The directory the server creates is private
 (`0700`) and the SQLite database is `0600`; embedded migrations run on start,
-and control actions append to the `audit_log` table.
+and control actions append to the `audit_log` table. Audit rows are kept for
+365 days; an hourly pass deletes older ones.
 
 The app registers a lifecycle-only service worker, so it can be installed to a
 home screen; nothing is cached and no request is intercepted.
@@ -190,12 +192,24 @@ home screen; nothing is cached and no request is intercepted.
 ## Authentication
 
 Dandelion is single-owner: one passkey plus an argon2id password, both set
-through a single-use setup link, and a 30-day sliding session in an HttpOnly
-`__Host-` cookie. The public routes are `/api/health`, `/api/openapi.json`,
-and the pre-session auth endpoints (`/api/auth/status`, setup, and login).
-Everything else, including `/api/auth/me` and logout, needs a session. Every
-failed login is rate-limited after five attempts in fifteen minutes and
-recorded in the audit log.
+through a single-use setup link, and a session in an HttpOnly `__Host-`
+cookie. A session lapses after 30 days unused and ends 90 days after sign-in
+however often it is used. Either credential signs in on its own; they are
+alternatives, not two factors. The passkey is the everyday login and the
+password is the recovery path for a browser or device without the passkey. The
+public routes are `/api/health`, `/api/openapi.json`, and the pre-session auth
+endpoints (`/api/auth/status`, setup, and login). Everything else, including
+`/api/auth/me` and logout, needs a session.
+
+Every failed login is recorded in the audit log and throttled twice over:
+
+- **Per source:** five failures in fifteen minutes start a backoff from one
+  minute, doubling up to fifteen minutes. This covers both credentials.
+- **Password, all sources together:** three wrong passwords in a day, from
+  any mix of addresses, start a backoff from fifteen minutes, doubling up to a
+  day. It blocks only the password; the passkey keeps working. While it lasts
+  even the correct password is refused, because the check runs before the
+  password is verified.
 
 - **First run or reset:** `dandelion serve` prints a setup link when no owner
   exists; with the installed service, read it from
@@ -210,10 +224,12 @@ recorded in the audit log.
   passkeys and are refused at startup.
 - **Local development:** run the server with
   `DANDELION_PUBLIC_URL=http://localhost:5173`, then use
-  `http://localhost:5173` so the WebAuthn relying party matches the page. On a
-  loopback origin the session cookie is named `dandelion_session` without
-  `Secure`, because browsers refuse a `Secure` cookie over plain HTTP; an
-  HTTPS origin always uses `__Host-dandelion_session`.
+  `http://localhost:5173` so the WebAuthn relying party matches the page.
+  Requests must come from exactly that origin: a page on another local port
+  or on `127.0.0.1` is refused. On a loopback origin the session cookie is
+  named `dandelion_session` without `Secure`, because browsers refuse a
+  `Secure` cookie over plain HTTP; an HTTPS origin always uses
+  `__Host-dandelion_session`.
 - **By hand:** `cargo run --release -p dandelion-server -- serve` or
   `./target/release/dandelion serve`. Both cannot share port 7443 with the
   service, so stop it first (`systemctl --user stop dandelion`).
@@ -227,7 +243,11 @@ Dandelion is a remote root-capable shell, so the rules are strict:
   check on every WebSocket handshake.
 - Root actions only through the sudoers drop-in built from the allowlist.
 - Every control action writes exactly one audit row; typed prompts, keys, and
-  answers are never stored, and transcript content never leaves its file.
+  answers are never stored (an agent spawn records only the program name), and
+  transcript content never leaves its file. Database triggers refuse any change
+  to a row and any deletion inside the 365-day retention. Auditing fails open:
+  if a row cannot be written, the action still runs and the failure is logged,
+  so a full disk does not lock the owner out of the controls.
 - Documents render in an opaque-origin sandbox; a manifest is data, never
   code.
 
@@ -285,10 +305,13 @@ under `target/`: it completes the setup ceremony with a browser virtual
 authenticator, checks the dashboard's live stream, signs in with the password,
 and proves that a document's script cannot reach the API.
 
-Releases are built by CI from a `v*` tag: the workflow runs the full gate,
-then attaches the binary and its checksum to the GitHub release. A tag carries
-its notes in `docs/release-notes/<tag>.md`; a tag without that file fails the
-publish job rather than shipping generated filler.
+Releases are built by CI from a `v*` tag on `main`; a tag on any other branch
+fails before the build. The workflow runs the full gate, then attaches the
+binary and its checksum to the GitHub release with a signed build provenance
+attestation. Check a downloaded binary with
+`gh attestation verify dandelion-<tag>-linux-x86_64 --repo las-pinter/dandelion`.
+A tag carries its notes in `docs/release-notes/<tag>.md`; a tag without that
+file fails the publish job rather than shipping generated filler.
 
 ## Documentation
 

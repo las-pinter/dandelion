@@ -126,19 +126,21 @@ async fn connection(
     let (mut sink, mut stream) = socket.split();
     let Some(path) = resolve(state.clone(), session.clone(), agent.clone()).await else {
         tracing::info!(session = %session, agent = ?agent, "no readable transcript for this session");
-        refuse(&mut sink, "no readable transcript for this session").await;
+        // A fresh session has no transcript until its first message, so the
+        // client should reconnect rather than give up.
+        refuse(&mut sink, "no readable transcript for this session", true).await;
         return;
     };
 
     let Ok(page) = page(path.clone(), None).await else {
         tracing::warn!(transcript = %path.display(), "cannot read the transcript at open");
-        refuse(&mut sink, "cannot read the transcript").await;
+        refuse(&mut sink, "cannot read the transcript", false).await;
         return;
     };
     let mut start = page.start;
     let Ok(mut cursor) = cursor_at(path.clone(), page.end).await else {
         tracing::warn!(transcript = %path.display(), "cannot fingerprint the transcript at open");
-        refuse(&mut sink, "cannot read the transcript").await;
+        refuse(&mut sink, "cannot read the transcript", false).await;
         return;
     };
     let Some(mut known_subagents) = send_open(&mut sink, &path, page).await else {
@@ -226,8 +228,12 @@ async fn connection(
 }
 
 /// Sends one error frame; used when the socket cannot start.
-async fn refuse(sink: &mut SplitSink<WebSocket, Message>, message: &str) {
-    send_frame(sink, &json!({"type": "error", "message": message})).await;
+async fn refuse(sink: &mut SplitSink<WebSocket, Message>, message: &str, retry: bool) {
+    send_frame(
+        sink,
+        &json!({"type": "error", "message": message, "retry": retry}),
+    )
+    .await;
 }
 
 /// Sends one frame, giving up on a client that stops reading.

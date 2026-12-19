@@ -32,7 +32,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
         with:
-          tool: just,cargo-nextest,cargo-deny
+          # Pinned so a tool release cannot change the gate unannounced;
+          # keep in step with release.yml.
+          tool: just@1.59.0,cargo-nextest@0.9.148,cargo-deny@0.20.2
+      - name: Release workflow pins the same tools
+        run: |
+          test "$(grep -h '^ *tool: just@' .github/workflows/ci.yml)" \
+            = "$(grep -h '^ *tool: just@' .github/workflows/release.yml)"
       - run: pnpm --dir web install --frozen-lockfile
       - name: Playwright browser
         run: pnpm --dir web exec playwright install --with-deps chromium

@@ -94,6 +94,11 @@ impl TerminalBackend for ClassicHerdrBackend {
         BackendKind::Herdr
     }
 
+    fn reports_exit(&self) -> bool {
+        // Every pane this backend maps is reported as live.
+        false
+    }
+
     async fn detect(&self) -> BackendDescriptor {
         match self.client.ping().await {
             Ok(pong) => {

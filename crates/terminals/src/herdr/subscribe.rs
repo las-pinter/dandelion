@@ -5,7 +5,7 @@
 //! only through `pane_created` until the next resync.
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
@@ -83,7 +83,7 @@ async fn run(
     let mut line = String::new();
     loop {
         line.clear();
-        match reader.read_line(&mut line).await {
+        match crate::util::read_bounded_line(&mut reader, &mut line).await {
             Ok(0) => {
                 let _ = sender
                     .send(Err(TerminalError::Unavailable(

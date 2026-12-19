@@ -55,12 +55,15 @@ fn spa_path(requested: &str, exists: impl Fn(&str) -> bool) -> Option<&str> {
 
 /// Browser hardening for every asset the SPA serves.
 ///
-/// The app renders model-authored markdown, so images may point at any https
-/// host; `Referrer-Policy: no-referrer` keeps the tailnet origin out of those
-/// requests, and the policy confines scripts to the bundle.
+/// The app renders model-authored markdown, so an image the owner chooses to
+/// load may come from any https host; `Referrer-Policy: no-referrer` keeps
+/// the tailnet origin out of those requests. The policy confines scripts to
+/// the bundle, network calls and sockets to this origin (`'self'` covers
+/// same-origin `ws:`/`wss:` under CSP Level 3), and form posts to this origin.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; \
-connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'; \
+object-src 'none'";
 
 fn asset_response(path: &str) -> Option<Response<Body>> {
     let asset = Assets::get(path)?;
@@ -73,6 +76,7 @@ fn asset_response(path: &str) -> Option<Response<Body>> {
         .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, cache_control(path))
         .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header("content-security-policy", CONTENT_SECURITY_POLICY)
         .body(Body::from(asset.data.into_owned()))
         .ok()

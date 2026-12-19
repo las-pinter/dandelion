@@ -213,6 +213,7 @@ async fn an_unknown_session_gets_an_error_frame() {
 
     assert_eq!(frame["type"], "error");
     assert_eq!(frame["message"], "no readable transcript for this session");
+    assert_eq!(frame["retry"], true);
 }
 
 #[tokio::test]
