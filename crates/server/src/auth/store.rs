@@ -269,6 +269,15 @@ impl AuthStore {
         Ok(())
     }
 
+    /// Deletes every expired session and returns how many.
+    pub async fn delete_expired_sessions(&self, now: i64) -> Result<u64, StoreError> {
+        let result = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Deletes every session of a user.
     pub async fn delete_sessions(&self, user_id: &str) -> Result<(), StoreError> {
         sqlx::query("DELETE FROM sessions WHERE user_id = ?")

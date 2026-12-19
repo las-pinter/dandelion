@@ -24,9 +24,16 @@ pub fn spawn(state: AppState) {
 
 /// One housekeeping pass.
 pub async fn run_once(state: &AppState) {
-    match state.audit.prune(now_millis()).await {
+    let now = now_millis();
+    match state.audit.prune(now).await {
         Ok(0) => {}
         Ok(deleted) => tracing::info!(deleted, "pruned audit rows past retention"),
         Err(error) => tracing::warn!(%error, "cannot prune the audit log"),
+    }
+    // A session is otherwise deleted only when its cookie comes back.
+    match state.auth.store().delete_expired_sessions(now).await {
+        Ok(0) => {}
+        Ok(deleted) => tracing::info!(deleted, "deleted expired sessions"),
+        Err(error) => tracing::warn!(%error, "cannot delete expired sessions"),
     }
 }

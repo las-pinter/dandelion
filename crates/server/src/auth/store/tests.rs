@@ -71,6 +71,24 @@ async fn deleting_sessions_scopes_to_the_user() {
 }
 
 #[tokio::test]
+async fn only_expired_sessions_are_swept() {
+    let store = store().await;
+    let owner = store.ensure_owner(1).await.expect("owner");
+    for (hash, expires_at) in [("old", 50), ("edge", 100), ("live", 101)] {
+        store
+            .insert_session(hash, &owner.id, 1, expires_at)
+            .await
+            .expect("insert");
+    }
+
+    assert_eq!(store.delete_expired_sessions(100).await.expect("sweep"), 2);
+
+    assert!(store.session("old").await.expect("read").is_none());
+    assert!(store.session("edge").await.expect("read").is_none());
+    assert!(store.session("live").await.expect("read").is_some());
+}
+
+#[tokio::test]
 async fn setup_tokens_are_single_use() {
     let store = store().await;
     store
