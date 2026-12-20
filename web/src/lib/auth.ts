@@ -28,13 +28,23 @@ interface Challenge<TOptions> {
 export class AuthRequestError extends Error {
   readonly status: number
   readonly code: string
+  /** Seconds the server asks to wait (`Retry-After`), when it sent one. */
+  readonly retryAfter: number | undefined
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAfter?: number) {
     super(message)
     this.name = 'AuthRequestError'
     this.status = status
     this.code = code
+    this.retryAfter = retryAfter
   }
+}
+
+/** Reads `Retry-After` in its seconds form; the date form is not used here. */
+function retryAfterOf(response: Response): number | undefined {
+  const value = response.headers.get('retry-after')
+  if (value === null || !/^\d+$/.test(value.trim())) return undefined
+  return Number(value.trim())
 }
 
 function describeError(data: unknown, status: number): { code: string; message: string } {
@@ -58,7 +68,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown):
   const data: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const { code, message } = describeError(data, response.status)
-    throw new AuthRequestError(response.status, code, message)
+    throw new AuthRequestError(response.status, code, message, retryAfterOf(response))
   }
   // The server's generated contract types are opaque for WebAuthn payloads;
   // each caller names the shape it expects.

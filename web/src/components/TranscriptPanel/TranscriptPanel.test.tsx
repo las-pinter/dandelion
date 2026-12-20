@@ -359,6 +359,48 @@ describe('TranscriptView', () => {
     expect(screen.getByText('Conversation compacted')).toBeInTheDocument()
   })
 
+  describe('folded tool runs', () => {
+    const call = (offset: number, name: string, summary: string): TranscriptRecord => ({
+      offset,
+      role: 'assistant',
+      blocks: [{ kind: 'tool_use', id: `call-${offset}`, name, summary, input: '{}' }],
+    })
+    const say = (offset: number, text: string): TranscriptRecord => ({
+      offset,
+      role: 'assistant',
+      blocks: [{ kind: 'text', text }],
+    })
+    const records = [
+      say(0, 'Starting.'),
+      call(1, 'Bash', 'ls'),
+      call(2, 'Read', 'a.ts'),
+      call(3, 'Bash', 'pwd'),
+      say(4, 'Looked around.'),
+      call(5, 'Edit', 'b.ts'),
+      call(6, 'Edit', 'c.ts'),
+      call(7, 'Bash', 'just test'),
+    ]
+
+    it('folds an earlier run into one closed row and keeps the newest run open', () => {
+      setup(records, { foldTools: true })
+
+      const row = screen.getByText('3 tool calls').closest('details')
+      expect(row).not.toBeNull()
+      expect(row?.open).toBe(false)
+      expect(row).toHaveTextContent('· Bash, Read')
+      expect(row).toContainElement(screen.getByText('pwd'))
+      expect(screen.getAllByText(/tool calls$/)).toHaveLength(1)
+      expect(row).not.toContainElement(screen.getByText('just test'))
+      expect(screen.getByText('Looked around.')).toBeVisible()
+    })
+
+    it('folds nothing unless asked', () => {
+      setup(records)
+
+      expect(screen.queryByText(/tool calls$/)).toBeNull()
+    })
+  })
+
   it('shows the empty message when no records arrived yet', () => {
     setup([], { loading: false })
 

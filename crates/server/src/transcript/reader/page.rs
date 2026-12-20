@@ -12,12 +12,18 @@ use crate::transcript::records;
 /// Bytes read per backwards block.
 const BLOCK: u64 = 64 * 1024;
 
+/// Most bytes one page request scans. A long run of lines the parser skips
+/// ends the scan here with `has_earlier`, so the next request continues from
+/// the cursor instead of one request reading the whole file.
+const SCAN_BUDGET: u64 = 16 * 1024 * 1024;
+
 /// One page of records plus the cursors around it.
 #[derive(Debug)]
 pub struct Page {
     /// The records, oldest first.
     pub records: Vec<records::Record>,
-    /// Byte offset of the first record in the page.
+    /// Where the next earlier page ends: the offset of the first record in the
+    /// page, or, when the scan budget ran out, the line boundary it reached.
     pub start: u64,
     /// Byte offset just past the last complete line read; the live tail
     /// starts here so no record in the page is repeated or skipped.
@@ -34,6 +40,16 @@ pub struct Page {
 ///
 /// Returns the file's error when it cannot be read.
 pub fn page_before(path: &Path, before: Option<u64>, limit: usize) -> std::io::Result<Page> {
+    page_within(path, before, limit, SCAN_BUDGET)
+}
+
+/// [`page_before`] with a given scan budget; tests pass a small one.
+pub(super) fn page_within(
+    path: &Path,
+    before: Option<u64>,
+    limit: usize,
+    budget: u64,
+) -> std::io::Result<Page> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     let end = match before {
@@ -51,6 +67,9 @@ pub fn page_before(path: &Path, before: Option<u64>, limit: usize) -> std::io::R
 
     let mut entries: Vec<records::Record> = Vec::with_capacity(limit + 1);
     let mut dropped = false;
+    let mut scanned = 0_u64;
+    // Set when the budget ends the scan: a cursor no complete line straddles.
+    let mut stopped_at: Option<u64> = None;
     // `read_end` is where the next block ends, and it strictly shrinks; the
     // loop therefore terminates. `prefix` holds the leading bytes of a line
     // whose start lies before the block, so the previous block can finish it.
@@ -64,17 +83,25 @@ pub fn page_before(path: &Path, before: Option<u64>, limit: usize) -> std::io::R
         file.read_exact(&mut chunk)?;
         let mut data = chunk;
         data.extend_from_slice(&prefix);
+        scanned += block;
 
         let Some(first_newline) = data.iter().position(|byte| *byte == b'\n') else {
             // No complete line yet; carry everything into the next block.
             prefix = data;
-            if prefix.len() > records::MAX_LINE_BYTES {
+            let oversized = prefix.len() > records::MAX_LINE_BYTES;
+            if oversized {
                 // The line is over the parse bound; stop carrying it and keep
                 // scanning for the line before it.
                 prefix.clear();
             }
             read_end = chunk_start;
             if chunk_start == 0 {
+                break;
+            }
+            // Inside a line that is skipped anyway, any offset is a safe
+            // cursor; inside a readable one it is not, so keep carrying.
+            if oversized && scanned >= budget {
+                stopped_at = Some(chunk_start);
                 break;
             }
             continue;
@@ -102,14 +129,23 @@ pub fn page_before(path: &Path, before: Option<u64>, limit: usize) -> std::io::R
         if dropped || chunk_start == 0 {
             break;
         }
+        // The first line boundary in this block: the line before it is the one
+        // a later request must read whole. The carried bytes keep their line's
+        // newline, so inside a long line this can still be `end`; stopping
+        // there would hand back the same cursor, so the scan goes on.
+        let boundary = chunk_start + from as u64;
+        if scanned >= budget && boundary < end {
+            stopped_at = Some(boundary);
+            break;
+        }
     }
 
-    let start = entries.first().map_or(end, |record| record.offset);
+    let start = stopped_at.unwrap_or_else(|| entries.first().map_or(end, |record| record.offset));
     Ok(Page {
         records: entries,
         start,
         end,
-        has_earlier: dropped,
+        has_earlier: dropped || stopped_at.is_some(),
     })
 }
 

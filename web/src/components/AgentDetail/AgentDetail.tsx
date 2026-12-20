@@ -10,13 +10,16 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Panel } from '@/components/Panel/Panel'
+import { PHONE_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { cn } from '@/lib/utils'
+import { SessionFacts } from './SessionFacts'
 import {
   agentLabel,
   asksQuestion,
   blockedLabel,
   claudeSummary,
   uiStatus,
-  type AgentAction,
+  type ActHandler,
   type AgentInfo,
   type ClaudeAgent,
 } from '@/lib/agents'
@@ -27,7 +30,8 @@ export interface AgentDetailProps {
   claude?: ClaudeAgent | null
   /** The action in flight, as `terminal:kind`. */
   busy?: string | null
-  onAct: (action: AgentAction) => void
+  /** Sends one action; a returned promise lets a two-step answer keep order. */
+  onAct: ActHandler
 }
 
 /** One agent: its status, the controls, and the chat surface. */
@@ -41,6 +45,7 @@ export function AgentDetail({ agent, claude, busy, onAct }: AgentDetailProps) {
   const blocked = blockedLabel(agent.agent_state)
   const question = asksQuestion(agent.agent_state)
   const session = claude ? claudeSummary(claude) : null
+  const phone = useMediaQuery(PHONE_QUERY)
   const inFlight = (kind: string) => busy === `${agent.id}:${kind}`
 
   // The expanded view is modal: Escape closes it and focus stays inside it.
@@ -115,11 +120,12 @@ export function AgentDetail({ agent, claude, busy, onAct }: AgentDetailProps) {
       // the composer outside the border; it is taller from `md` up because the
       // strip's 280 px floor holds there and not on a phone, and because the
       // answer bar's wrapped button row is the tallest thing the card holds.
-      className={
-        expanded
-          ? undefined
-          : 'flex h-[calc(100svh-var(--app-scroll-offset)-var(--app-tab-bar))] flex-col max-md:min-h-[26rem] md:min-h-[42rem]'
-      }
+      // A finger needs a taller target than a mouse pointer.
+      className={cn(
+        'pointer-coarse:[&_button]:min-h-10',
+        !expanded &&
+          'flex h-[calc(100svh-var(--app-scroll-offset)-var(--app-tab-bar))] flex-col max-md:min-h-[26rem] md:min-h-[42rem]',
+      )}
       actions={
         !expanded && (
           <Button ref={trigger} size="xs" variant="outline" onClick={() => setExpanded(true)}>
@@ -133,36 +139,34 @@ export function AgentDetail({ agent, claude, busy, onAct }: AgentDetailProps) {
       <p className="mb-2 min-h-4 text-xs text-status-waiting" aria-live="polite">
         {blocked ? `Waiting: ${blocked}` : '\u00A0'}
       </p>
-      {session && (
-        <dl className="mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
-          <div className="flex min-w-0 items-baseline gap-1.5">
-            <dt className="text-muted-foreground">Claude session</dt>
-            <dd className="truncate font-mono" title={session.sessionId}>
-              {session.sessionId.slice(0, 8)}
-            </dd>
+      {session && !phone && <SessionFacts session={session} className="mb-3" />}
+      {/* A phone folds the session facts and the rare, destructive Kill into
+          one line, so the chat keeps the height. */}
+      {phone && (
+        <details className="group mb-2 text-xs">
+          <summary className="flex min-h-10 cursor-pointer items-center gap-1.5 text-muted-foreground">
+            <span className="transition-transform group-open:rotate-90" aria-hidden>
+              ▸
+            </span>
+            {session ? `${session.model} · ${session.tokens} · ${session.cost}` : 'More'}
+          </summary>
+          <div className="flex flex-col gap-2 pt-1 pb-2">
+            {session && <SessionFacts session={session} />}
+            <Button
+              size="sm"
+              variant="destructive"
+              className="self-start"
+              disabled={inFlight('kill')}
+              onClick={() => setConfirmKill(true)}
+            >
+              Kill
+            </Button>
           </div>
-          <div className="flex min-w-0 items-baseline gap-1.5">
-            <dt className="text-muted-foreground">Model</dt>
-            <dd className="truncate">{session.model}</dd>
-          </div>
-          <div className="flex items-baseline gap-1.5">
-            <dt className="text-muted-foreground">Tokens</dt>
-            <dd className="tabular-nums">{session.tokens}</dd>
-          </div>
-          <div className="flex items-baseline gap-1.5">
-            <dt className="text-muted-foreground">Est. cost</dt>
-            <dd className="tabular-nums">{session.cost}</dd>
-          </div>
-          {session.waiting && (
-            <div className="flex items-baseline gap-1.5">
-              <dt className="text-muted-foreground">Waiting for</dt>
-              <dd>{session.waiting}</dd>
-            </div>
-          )}
-        </dl>
+        </details>
       )}
       <div className="mb-3 flex flex-wrap gap-1">
-        {!question && (
+        {/* A phone offers Approve and Deny only while a prompt waits. */}
+        {!question && (blocked || !phone) && (
           <>
             <Button
               size="xs"
@@ -191,14 +195,16 @@ export function AgentDetail({ agent, claude, busy, onAct }: AgentDetailProps) {
         >
           Interrupt
         </Button>
-        <Button
-          size="xs"
-          variant="destructive"
-          disabled={inFlight('kill')}
-          onClick={() => setConfirmKill(true)}
-        >
-          Kill
-        </Button>
+        {!phone && (
+          <Button
+            size="xs"
+            variant="destructive"
+            disabled={inFlight('kill')}
+            onClick={() => setConfirmKill(true)}
+          >
+            Kill
+          </Button>
+        )}
       </div>
       <div
         ref={overlay}

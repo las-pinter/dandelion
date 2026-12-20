@@ -1,7 +1,11 @@
-# Force the patched minimatch (Dependabot alert 2); both parents use the same
-# API and the versions they ship already depend on minimatch 11.
+# Force patched versions of development-only tools' dependencies. minimatch:
+# both parents (shadcn, glob) already use minimatch 11. glob: Storybook 10's
+# docgen plugin asks for glob 13, which is vulnerable; glob 14 keeps the API
+# it uses, and the Storybook build in the gate proves it. Drop the glob line
+# once Storybook ships a docgen plugin that no longer asks for glob 13.
 overrides:
-  minimatch: ^11.0.1
+  minimatch: ^11.0.10
+  '@joshwooding/vite-plugin-react-docgen-typescript>glob': ^14.0.6
 
 allowBuilds:
   # esbuild verifies its platform binary on install (used by Vite and Storybook).

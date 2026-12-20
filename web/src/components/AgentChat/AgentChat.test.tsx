@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { screens } from '@/lib/agent-dialog.fixtures'
 import type { AgentAction, AgentInfo, ClaudeAgent } from '@/lib/agents'
 import { AgentChat } from './AgentChat'
 
@@ -14,6 +15,29 @@ vi.mock('@/hooks/use-transcript', () => ({
     loadEarlier: () => undefined,
   }),
 }))
+
+// The screen read is faked: a test sets the screen text, and every call
+// records which agent is watched and whether.
+const dialogs = vi.hoisted(() => ({
+  screen: null as string | null,
+  watched: [] as [string, boolean][],
+}))
+
+vi.mock('@/hooks/use-agent-dialog', async () => {
+  const { parseAgentDialog } = await import('@/lib/agent-dialog')
+  return {
+    useAgentDialog: (terminal: string, watching: boolean) => {
+      const last = dialogs.watched.at(-1)
+      if (last?.[0] !== terminal || last[1] !== watching) dialogs.watched.push([terminal, watching])
+      return {
+        dialog: watching && dialogs.screen ? parseAgentDialog(dialogs.screen) : null,
+        loaded: watching,
+        refresh: () => undefined,
+        confirm: async () => true,
+      }
+    },
+  }
+})
 
 const xterm = vi.hoisted(() => ({ mounts: 0 }))
 
@@ -41,6 +65,8 @@ vi.mock('@/components/XtermPane/XtermPane', () => ({
 
 beforeEach(() => {
   xterm.mounts = 0
+  dialogs.screen = null
+  dialogs.watched = []
 })
 
 const agent: AgentInfo = {
@@ -372,6 +398,22 @@ describe('AgentChat', () => {
 
     expect(screen.getByRole('form', { name: 'Answer the question' })).toBeInTheDocument()
     expect(screen.queryByLabelText('Prompt')).toBeNull()
+  })
+
+  it('offers the question on the screen as choices, with keys as the fallback', async () => {
+    const user = userEvent.setup()
+    dialogs.screen = screens.single
+    const { onAct } = setup({
+      agent: withState({ state: 'blocked', blocked_reason: 'question', progress: null }),
+    })
+
+    await user.click(screen.getByRole('button', { name: /Banana/ }))
+    await vi.waitFor(() => expect(onAct).toHaveBeenCalledWith({ kind: 'keys', keys: ['2'] }))
+    expect(dialogs.watched).toEqual([['t7', true]])
+
+    await user.click(screen.getByRole('button', { name: 'Answer with keys instead' }))
+    expect(screen.getByRole('form', { name: 'Answer the question' })).toBeInTheDocument()
+    expect(dialogs.watched.at(-1)).toEqual(['t7', false])
   })
 
   it('always shows the strip for an agent without a transcript', () => {

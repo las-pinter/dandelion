@@ -57,9 +57,8 @@ export function AgentsPage() {
     if (info) show(info.id)
   }
 
-  const actOnSelected = (action: AgentAction) => {
-    if (selected) void act(selected.id, action)
-  }
+  const actOnSelected = (action: AgentAction) =>
+    selected ? act(selected.id, action) : Promise.resolve(false)
 
   return (
     <div className="flex flex-col gap-4">

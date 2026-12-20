@@ -174,6 +174,14 @@ impl FakeAttach {
             .await
             .expect("the attach session is open");
     }
+
+    /// Fails the attach stream, as a broken backend connection would.
+    pub async fn send_failure(&self) {
+        self.events
+            .send(Err(TerminalError::Protocol("broken frame".into())))
+            .await
+            .expect("the attach session is open");
+    }
 }
 
 #[derive(Debug)]

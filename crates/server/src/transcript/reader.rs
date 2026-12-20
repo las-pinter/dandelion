@@ -2,7 +2,9 @@
 //!
 //! A page walks backwards from its end in fixed-size blocks, so a long
 //! transcript costs one block of memory plus the page's records, not the file
-//! size; a line over the parse bound stops the scan. A live tail keeps its own
+//! size. A line over the parse bound is skipped and the scan goes on, up to a
+//! byte budget per request; past it the page reports earlier content and the
+//! next request continues from its cursor. A live tail keeps its own
 //! offset and never consumes a partial trailing line, and one pass reads at
 //! most a few megabytes, so a burst larger than that waits for the next one.
 //!

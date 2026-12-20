@@ -1,6 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Maximize2, Minimize2 } from 'lucide-react'
 import { AnswerBar } from '@/components/AnswerBar/AnswerBar'
+import { DialogCard } from '@/components/DialogCard/DialogCard'
+import { useAgentDialog } from '@/hooks/use-agent-dialog'
+import { PHONE_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { TranscriptPanel } from '@/components/TranscriptPanel/TranscriptPanel'
 import { XtermPane } from '@/components/XtermPane/XtermPane'
 import { Button } from '@/components/ui/button'
@@ -9,7 +12,7 @@ import {
   agentSocketUrl,
   asksQuestion,
   showLiveStrip,
-  type AgentAction,
+  type ActHandler,
   type AgentInfo,
   type ClaudeAgent,
 } from '@/lib/agents'
@@ -21,9 +24,36 @@ export interface AgentChatProps {
   claude?: ClaudeAgent | null
   /** The action in flight, as `terminal:kind`. */
   busy?: string | null
-  onAct: (action: AgentAction) => void
+  /** Sends one action; a returned promise lets a two-step answer keep order. */
+  onAct: ActHandler
   /** Layout classes; the expanded overlay fills its parent. */
   className?: string
+}
+
+/** The smallest font a phone's agent pane shrinks to while it is not fitting the width. */
+const PHONE_MIN_FONT_SIZE = 11
+
+const FIT_HINT = 'Swipe sideways for the rest of a line.'
+
+/** Shrinks a narrow agent pane to whole lines, or back to readable text. */
+function FitWidthToggle({
+  pressed,
+  onToggle,
+}: {
+  pressed: boolean
+  onToggle: (pressed: boolean) => void
+}) {
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      aria-pressed={pressed}
+      title={pressed ? undefined : FIT_HINT}
+      onClick={() => onToggle(!pressed)}
+    >
+      Fit width
+    </Button>
+  )
 }
 
 /** The heights of the bars that overlay the page, so they count as chrome. */
@@ -97,7 +127,8 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   const [prompt, setPrompt] = useState('')
   const [choice, setChoice] = useState<'auto' | 'shown' | 'hidden'>('auto')
   // Which pane the owner enlarged over the whole chat; both stay mounted, so
-  // the pane keeps its scroll position and its socket while it is out of view.
+  // the pane keeps its scroll position and its socket while it is out of view
+  // (except on a phone, below, which shows one pane at a time).
   const [maximized, setMaximized] = useState<'transcript' | 'terminal' | null>(null)
   // A failed pane stays dead until it remounts: bumping this reconnects it.
   const [stripAttempt, setStripAttempt] = useState(0)
@@ -109,13 +140,48 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   const question = asksQuestion(agent.agent_state)
   const hadQuestion = useRef(question)
   const hasTranscript = claude != null
-  const stripShown = !hasTranscript || showLiveStrip(agent.agent_state, choice)
-  // A settled agent closes the strip, so an enlarged terminal has nothing to
-  // show; the transcript takes the chat back instead of leaving it empty.
-  const terminalMaximized = maximized === 'terminal' && stripShown
-  const transcriptMaximized = hasTranscript && maximized === 'transcript'
   const inFlight = (kind: string) => busy === `${agent.id}:${kind}`
   const agentBusy = busy?.startsWith(`${agent.id}:`) === true
+  // A question or a permission prompt is read off the screen and offered as
+  // choices; "answer with keys" falls back to the plain controls until the
+  // agent's state changes.
+  const [useKeys, setUseKeys] = useState(false)
+  const blockedOn = state === 'blocked' ? agent.agent_state?.blocked_reason : null
+  const cardKind = blockedOn === 'question' || blockedOn === 'permission'
+  const {
+    dialog,
+    loaded: dialogLoaded,
+    refresh: refreshDialog,
+    confirm: confirmDialog,
+  } = useAgentDialog(agent.id, cardKind && !useKeys)
+
+  // A phone shows one pane at a time: the chat, or the terminal at full
+  // height (so on a phone the hidden pane is unmounted, not kept). The
+  // terminal comes forward by itself while the agent waits on something the
+  // cards cannot show — another kind of wait, the plain keys chosen, or a
+  // screen read that found no dialog — never while the first read is still
+  // out. A choice the owner makes holds until the agent's state changes.
+  const narrow = useMediaQuery(PHONE_QUERY)
+  const phone = narrow && hasTranscript
+  const [phoneChoice, setPhoneChoice] = useState<'auto' | 'chat' | 'terminal'>('auto')
+  // A narrow pane keeps the agent's text readable and scrolls sideways for
+  // the rest of each line; "Fit width" shrinks it to show whole lines.
+  const [fitWidth, setFitWidth] = useState(false)
+  const needsTerminal =
+    state === 'blocked' && (!cardKind || useKeys || (dialogLoaded && dialog === null))
+  const phoneView = phoneChoice !== 'auto' ? phoneChoice : needsTerminal ? 'terminal' : 'chat'
+
+  const stripShown = phone
+    ? phoneView === 'terminal'
+    : !hasTranscript || showLiveStrip(agent.agent_state, choice)
+  // A settled agent closes the strip, so an enlarged terminal has nothing to
+  // show; the transcript takes the chat back instead of leaving it empty.
+  const terminalMaximized = phone
+    ? phoneView === 'terminal'
+    : maximized === 'terminal' && stripShown
+  const transcriptMaximized = phone
+    ? phoneView === 'chat'
+    : hasTranscript && maximized === 'transcript'
 
   // A failed pane is replaced at the next turn, so the turn it watches is not
   // invisible; a healthy pane is left alone, because reattaching repaints it.
@@ -132,6 +198,8 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   const [lastState, setLastState] = useState(state)
   if (state !== lastState) {
     setLastState(state)
+    setUseKeys(false)
+    setPhoneChoice('auto')
     if (state !== 'working') setChoice('auto')
     // A block puts a dialog on the terminal; an enlarged transcript would
     // hide the options the answer bar is choosing between.
@@ -165,7 +233,7 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
     <div className={cn('flex h-[80dvh] min-h-[32rem] flex-col gap-2', className)}>
       <div className={cn('flex min-h-0 flex-1 flex-col', terminalMaximized && 'hidden')}>
         {hasTranscript && claude ? (
-          <TranscriptPanel sessionId={claude.sessionId} className="h-full" />
+          <TranscriptPanel sessionId={claude.sessionId} className="h-full" foldTools={phone} />
         ) : (
           <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">
             No Claude Code session is behind this agent; the live terminal is the whole view.
@@ -173,7 +241,48 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
         )}
       </div>
 
-      {hasTranscript && (
+      {phone && (
+        <div className="flex shrink-0 items-center gap-2">
+          <div
+            role="group"
+            aria-label="Pane"
+            className="grid flex-1 grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1"
+          >
+            {(['chat', 'terminal'] as const).map((view) => (
+              <button
+                key={view}
+                type="button"
+                aria-pressed={phoneView === view}
+                onClick={() => {
+                  setPaneError(null)
+                  setPhoneChoice(view)
+                }}
+                className="flex min-h-10 items-center justify-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
+              >
+                {view === 'terminal' && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'size-1.5 rounded-full',
+                      state === 'working'
+                        ? 'animate-pulse bg-status-working'
+                        : state === 'blocked'
+                          ? 'bg-status-waiting'
+                          : 'bg-muted-foreground/40',
+                    )}
+                  />
+                )}
+                {view === 'chat' ? 'Chat' : 'Terminal'}
+              </button>
+            ))}
+          </div>
+          {/* Beside the switch, not in a row of its own: a phone's pane
+              cannot spare the height. */}
+          {stripShown && <FitWidthToggle pressed={fitWidth} onToggle={setFitWidth} />}
+        </div>
+      )}
+
+      {hasTranscript && !phone && (
         <div className="flex shrink-0 items-center gap-1">
           <EnlargeToggle
             pressed={transcriptMaximized}
@@ -219,6 +328,12 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
 
       {stripShown && (
         <>
+          {narrow && !phone && (
+            <div className="flex shrink-0 items-center gap-2">
+              <p className="flex-1 text-xs text-muted-foreground">{FIT_HINT}</p>
+              <FitWidthToggle pressed={fitWidth} onToggle={setFitWidth} />
+            </div>
+          )}
           <div
             className={cn(
               'overflow-hidden rounded-lg border border-border bg-card',
@@ -239,6 +354,8 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
               key={stripAttempt}
               url={agentSocketUrl(agent.id)}
               readOnly
+              reconnect
+              minFontSize={narrow && !fitWidth ? PHONE_MIN_FONT_SIZE : undefined}
               onClosedWithoutOpen={(reason) =>
                 setPaneError(reason ?? 'the agent pane could not attach')
               }
@@ -252,13 +369,25 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
         </>
       )}
 
-      {question ? (
+      {dialog ? (
+        <DialogCard
+          dialog={dialog}
+          busy={agentBusy}
+          onAct={(action) => {
+            setChoice('auto')
+            return onAct(action)
+          }}
+          confirm={confirmDialog}
+          onStep={refreshDialog}
+          onUseKeys={() => setUseKeys(true)}
+        />
+      ) : question ? (
         <AnswerBar
           busy={agentBusy}
           inputRef={answerRef}
           onAct={(action) => {
             setChoice('auto')
-            onAct(action)
+            void onAct(action)
           }}
         />
       ) : (
