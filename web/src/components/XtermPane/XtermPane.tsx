@@ -22,6 +22,12 @@ export interface XtermPaneProps {
    * ends with its socket.
    */
   reconnect?: boolean
+  /**
+   * The smallest font, in px, a read-only pane shrinks to while it fits the
+   * stream's columns. Columns that still do not fit are reached by scrolling
+   * the pane sideways. Changing it refits without reopening the socket.
+   */
+  minFontSize?: number
 }
 
 /** Reads the theme colors xterm cannot inherit from CSS. */
@@ -53,9 +59,14 @@ export function XtermPane({
   readOnly = false,
   onClosedWithoutOpen,
   reconnect = false,
+  minFontSize = MIN_FONT_SIZE,
 }: XtermPaneProps) {
   const host = useRef<HTMLDivElement>(null)
   const fitter = useRef<FitAddon | null>(null)
+  // Read at every fit, so a new floor needs no new socket; `refit` applies it
+  // to the stream's size as soon as it changes.
+  const floor = useRef(minFontSize)
+  const refit = useRef<(() => void) | null>(null)
   // The callback is read through a ref: a parent that re-renders (typing in
   // its prompt box does) passes a new function each time, and that must not
   // reopen the socket and repaint the terminal.
@@ -114,10 +125,10 @@ export function XtermPane({
 
       // The observe stream is the agent's own screen, drawn for the agent's
       // own width: cursor addressing only lands correctly at that size. Scale
-      // the font so those columns fit the pane (never below a readable size;
-      // any remaining columns fall outside the view), then keep the live
-      // bottom in view instead of squeezing rows into a height that cannot
-      // hold them.
+      // the font so those columns fit the pane (never below the floor; the
+      // remaining columns are reached by scrolling sideways), then keep the
+      // live bottom in view instead of squeezing rows into a height that
+      // cannot hold them.
       const adopt = (cols: number, rows: number) => {
         if (cols <= 0 || rows <= 0) return
         source = { cols, rows }
@@ -128,13 +139,17 @@ export function XtermPane({
           if (!proposed || proposed.cols === cols) break
           // Columns per font size are inverse proportional: a smaller font
           // fits more of them.
-          // Below this the glyphs are unreadable, so the pane keeps the text
-          // legible and lets the right-hand columns fall outside the view.
-          fontSize = Math.min(24, Math.max(8, (fontSize * proposed.cols) / Math.max(1, cols)))
+          fontSize = Math.min(
+            24,
+            Math.max(floor.current, (fontSize * proposed.cols) / Math.max(1, cols)),
+          )
         }
         view.options.fontSize = fontSize
         if (view.cols !== cols || view.rows !== rows) view.resize(cols, rows)
         pin()
+      }
+      refit.current = () => {
+        if (source) adopt(source.cols, source.rows)
       }
 
       let everOpened = false
@@ -252,6 +267,7 @@ export function XtermPane({
       socket?.close()
       terminal?.dispose()
       fitter.current = null
+      refit.current = null
     }
   }, [url, readOnly, reconnect])
 
@@ -259,14 +275,24 @@ export function XtermPane({
     if (active) fitter.current?.fit()
   }, [active])
 
+  useEffect(() => {
+    floor.current = minFontSize
+    refit.current?.()
+  }, [minFontSize])
+
   return (
     <div
       ref={host}
-      className={readOnly ? 'h-full w-full overflow-auto' : 'h-full w-full'}
+      // xterm paints its background only one pane wide; columns reached by
+      // scrolling sideways take the host's, which is the same token.
+      className={readOnly ? 'h-full w-full overflow-auto bg-background' : 'h-full w-full'}
       data-testid="xterm-pane"
     />
   )
 }
+
+/** Below this the glyphs are unreadable even on a large screen. */
+const MIN_FONT_SIZE = 8
 
 /** The longest wait between two reconnect attempts. */
 const MAX_RETRY_MS = 30_000

@@ -32,7 +32,9 @@ vi.mock('@/hooks/use-agent-dialog', async () => {
 })
 
 vi.mock('@/components/XtermPane/XtermPane', () => ({
-  XtermPane: () => <div data-testid="xterm-pane" />,
+  XtermPane: ({ minFontSize }: { minFontSize?: number }) => (
+    <div data-testid="xterm-pane" data-min-font={minFontSize ?? 'default'} />
+  ),
 }))
 
 /** A phone-width viewport: every media query of the phone layout matches. */
@@ -115,6 +117,21 @@ describe('AgentChat on a phone', () => {
     expect(screen.getByText('No messages yet.').closest('.hidden')).not.toBeNull()
     // The composer stays, so a prompt can go out from either pane.
     expect(screen.getByLabelText('Prompt')).toBeInTheDocument()
+  })
+
+  it('keeps the terminal text readable until the owner asks to fit the width', async () => {
+    const user = userEvent.setup()
+    render(<AgentChat agent={agent} claude={claude} onAct={onAct()} />)
+    await user.click(pane('Terminal'))
+
+    const fit = screen.getByRole('button', { name: 'Fit width' })
+    expect(fit).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByTestId('xterm-pane')).toHaveAttribute('data-min-font', '11')
+
+    await user.click(fit)
+
+    expect(fit).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('xterm-pane')).toHaveAttribute('data-min-font', 'default')
   })
 
   it('brings the terminal forward for a wait the cards cannot show', () => {

@@ -30,6 +30,32 @@ export interface AgentChatProps {
   className?: string
 }
 
+/** The smallest font a phone's agent pane shrinks to while it is not fitting the width. */
+const PHONE_MIN_FONT_SIZE = 11
+
+const FIT_HINT = 'Swipe sideways for the rest of a line.'
+
+/** Shrinks a narrow agent pane to whole lines, or back to readable text. */
+function FitWidthToggle({
+  pressed,
+  onToggle,
+}: {
+  pressed: boolean
+  onToggle: (pressed: boolean) => void
+}) {
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      aria-pressed={pressed}
+      title={pressed ? undefined : FIT_HINT}
+      onClick={() => onToggle(!pressed)}
+    >
+      Fit width
+    </Button>
+  )
+}
+
 /** The heights of the bars that overlay the page, so they count as chrome. */
 function chromeHeights() {
   const height = (name: string) => {
@@ -135,8 +161,12 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
   // cards cannot show — another kind of wait, the plain keys chosen, or a
   // screen read that found no dialog — never while the first read is still
   // out. A choice the owner makes holds until the agent's state changes.
-  const phone = useMediaQuery(PHONE_QUERY) && hasTranscript
+  const narrow = useMediaQuery(PHONE_QUERY)
+  const phone = narrow && hasTranscript
   const [phoneChoice, setPhoneChoice] = useState<'auto' | 'chat' | 'terminal'>('auto')
+  // A narrow pane keeps the agent's text readable and scrolls sideways for
+  // the rest of each line; "Fit width" shrinks it to show whole lines.
+  const [fitWidth, setFitWidth] = useState(false)
   const needsTerminal =
     state === 'blocked' && (!cardKind || useKeys || (dialogLoaded && dialog === null))
   const phoneView = phoneChoice !== 'auto' ? phoneChoice : needsTerminal ? 'terminal' : 'chat'
@@ -212,38 +242,43 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
       </div>
 
       {phone && (
-        <div
-          role="group"
-          aria-label="Pane"
-          className="grid shrink-0 grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1"
-        >
-          {(['chat', 'terminal'] as const).map((view) => (
-            <button
-              key={view}
-              type="button"
-              aria-pressed={phoneView === view}
-              onClick={() => {
-                setPaneError(null)
-                setPhoneChoice(view)
-              }}
-              className="flex min-h-10 items-center justify-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
-            >
-              {view === 'terminal' && (
-                <span
-                  aria-hidden
-                  className={cn(
-                    'size-1.5 rounded-full',
-                    state === 'working'
-                      ? 'animate-pulse bg-status-working'
-                      : state === 'blocked'
-                        ? 'bg-status-waiting'
-                        : 'bg-muted-foreground/40',
-                  )}
-                />
-              )}
-              {view === 'chat' ? 'Chat' : 'Terminal'}
-            </button>
-          ))}
+        <div className="flex shrink-0 items-center gap-2">
+          <div
+            role="group"
+            aria-label="Pane"
+            className="grid flex-1 grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1"
+          >
+            {(['chat', 'terminal'] as const).map((view) => (
+              <button
+                key={view}
+                type="button"
+                aria-pressed={phoneView === view}
+                onClick={() => {
+                  setPaneError(null)
+                  setPhoneChoice(view)
+                }}
+                className="flex min-h-10 items-center justify-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
+              >
+                {view === 'terminal' && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'size-1.5 rounded-full',
+                      state === 'working'
+                        ? 'animate-pulse bg-status-working'
+                        : state === 'blocked'
+                          ? 'bg-status-waiting'
+                          : 'bg-muted-foreground/40',
+                    )}
+                  />
+                )}
+                {view === 'chat' ? 'Chat' : 'Terminal'}
+              </button>
+            ))}
+          </div>
+          {/* Beside the switch, not in a row of its own: a phone's pane
+              cannot spare the height. */}
+          {stripShown && <FitWidthToggle pressed={fitWidth} onToggle={setFitWidth} />}
         </div>
       )}
 
@@ -293,6 +328,12 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
 
       {stripShown && (
         <>
+          {narrow && !phone && (
+            <div className="flex shrink-0 items-center gap-2">
+              <p className="flex-1 text-xs text-muted-foreground">{FIT_HINT}</p>
+              <FitWidthToggle pressed={fitWidth} onToggle={setFitWidth} />
+            </div>
+          )}
           <div
             className={cn(
               'overflow-hidden rounded-lg border border-border bg-card',
@@ -314,6 +355,7 @@ export function AgentChat({ agent, claude, busy, onAct, className }: AgentChatPr
               url={agentSocketUrl(agent.id)}
               readOnly
               reconnect
+              minFontSize={narrow && !fitWidth ? PHONE_MIN_FONT_SIZE : undefined}
               onClosedWithoutOpen={(reason) =>
                 setPaneError(reason ?? 'the agent pane could not attach')
               }
