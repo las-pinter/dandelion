@@ -16,9 +16,9 @@ libraries once: `pnpm --dir web exec playwright install --with-deps chromium`.
 directory and fails on any working-tree change, so commit the generated files
 before running the gate.
 
-`just check` is the cheap half of the gate (format, types, lint, web tests). Run
-it after each edit batch: a type error or a formatting slip otherwise fails
-`just ci` minutes in, after the Rust build.
+`just check` is the cheap half of the gate (format, types, lint, file length,
+web tests). Run it after each edit batch: a type error or a formatting slip
+otherwise fails `just ci` minutes in, after the Rust build.
 
 ## Branching
 
@@ -52,7 +52,8 @@ it after each edit batch: a type error or a formatting slip otherwise fails
 
 - Rust: workspace lints (clippy pedantic, `unsafe` forbidden) apply to every crate via `[lints] workspace = true`. Errors are `thiserror` types in libraries, `anyhow` only in the binary.
 - Web: strict TypeScript, no `any`. Style through Tailwind and the design tokens in `web/src/styles/tokens.css`; follow `docs/design.md`.
-- Files stay under 500 lines, and integration test files under 700; split by
-  responsibility before that.
+- Files stay at 500 lines or fewer, and integration test files at 700 or
+  fewer; split by responsibility before that. `just file-length` enforces it
+  (generated `web/src/api/gen/` is exempt).
 - Every mutating API action writes an audit log entry.
 - Tests sit next to the code: Rust `#[cfg(test)]` modules or `crates/<domain>/tests/`, web `*.test.ts(x)` beside the source.

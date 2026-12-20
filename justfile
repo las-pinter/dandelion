@@ -79,9 +79,13 @@ gen-check:
     just gen
     @test -z "$(git status --porcelain -- web/src/api/gen)"
 
-# Fast checks after an edit batch: format, types, lint, web tests (seconds).
-check: fmt-check typecheck lint
+# Fast checks after an edit batch: format, types, lint, file length, web tests (seconds).
+check: fmt-check typecheck lint file-length
     {{web}} test
+
+# File length limits from AGENTS.md (500 lines; 700 for integration tests).
+file-length:
+    bash scripts/file-length.sh
 
 # Run all tests.
 test:
@@ -153,4 +157,4 @@ e2e:
     bash scripts/e2e.sh
 
 # The full gate. CI runs exactly this; run it before every push.
-ci: fmt-check typecheck gen-check lint test deny build e2e
+ci: fmt-check typecheck gen-check lint file-length test deny build e2e
