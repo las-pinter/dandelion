@@ -37,7 +37,11 @@ impl ContainerState {
             Some(ContainerSummaryStateEnum::RUNNING) => Self::Running,
             Some(ContainerSummaryStateEnum::PAUSED) => Self::Paused,
             Some(ContainerSummaryStateEnum::RESTARTING) => Self::Restarting,
-            Some(ContainerSummaryStateEnum::EXITED) => Self::Exited,
+            // Newer daemons may report a container that was stopped as
+            // `stopped`; it acts like an exited one (it can start again).
+            Some(ContainerSummaryStateEnum::EXITED | ContainerSummaryStateEnum::STOPPED) => {
+                Self::Exited
+            }
             Some(ContainerSummaryStateEnum::REMOVING) => Self::Removing,
             Some(ContainerSummaryStateEnum::DEAD) => Self::Dead,
             Some(ContainerSummaryStateEnum::STOPPING) => Self::Stopping,
@@ -243,6 +247,10 @@ mod tests {
         );
         assert_eq!(
             ContainerState::from_summary(Some(ContainerSummaryStateEnum::EXITED)),
+            ContainerState::Exited
+        );
+        assert_eq!(
+            ContainerState::from_summary(Some(ContainerSummaryStateEnum::STOPPED)),
             ContainerState::Exited
         );
         assert_eq!(

@@ -116,9 +116,12 @@ impl Docker {
     /// Starts a container.
     pub async fn start(&self, request: &StartContainerRequest) -> Result<(), DockerError> {
         validate_container(&request.container)?;
+        // An already running container is success: the owner asked for it to
+        // run, and it does.
         self.inner
             .start_container(&request.container, None)
             .await
+            .map(|_| ())
             .map_err(map_error)
     }
 
@@ -127,9 +130,11 @@ impl Docker {
         validate_container(&request.container)?;
         let options = stop_timeout(request.timeout_secs)?
             .map(|seconds| StopContainerOptionsBuilder::default().t(seconds).build());
+        // Likewise, an already stopped container is success.
         self.inner
             .stop_container(&request.container, options)
             .await
+            .map(|_| ())
             .map_err(map_error)
     }
 
