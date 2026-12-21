@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInfo, ClaudeAgent } from '@/lib/agents'
 import { AgentList } from './AgentList'
 
@@ -107,5 +107,34 @@ describe('AgentList', () => {
     setup([])
 
     expect(screen.getByText('No agent is running.')).toBeInTheDocument()
+  })
+
+  describe('on a phone', () => {
+    beforeEach(() => {
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn((query: string) => ({
+          media: query,
+          matches: true,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        })),
+      )
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('drops the Directory column and shows each folder in the agent cell', () => {
+      setup([blocked], null, [unmanaged])
+
+      expect(screen.queryByRole('columnheader', { name: 'Directory' })).toBeNull()
+      expect(screen.getAllByRole('columnheader')).toHaveLength(2)
+      const agentCell = screen.getByText('claude-code · t7').closest('td')
+      expect(agentCell).toHaveTextContent('/home/dev/dandelion')
+      const sessionCell = screen.getByText('session abcdef12').closest('td')
+      expect(sessionCell).toHaveTextContent('/tmp/plain-shell')
+    })
   })
 })

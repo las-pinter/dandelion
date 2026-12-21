@@ -2,6 +2,7 @@
 
 use std::io::Write;
 
+use super::page::page_within;
 use super::tail::TAIL_READ;
 use super::{Cursor, page_before, tail};
 use crate::transcript::records;
@@ -250,4 +251,73 @@ fn the_tail_waits_for_a_complete_line_and_resets_when_the_file_shrinks() {
     let found = tail(&path, &mut cursor).expect("tail");
     assert!(found.records.is_empty(), "a reset sends no records");
     assert!(found.reset, "the shrink is reported so the pane reloads");
+}
+
+#[test]
+fn a_run_of_unreadable_lines_is_scanned_in_budgeted_steps() {
+    // One record, then about 640 KiB of lines the parser skips.
+    let first = user("buried");
+    let noise = "x".repeat(100);
+    let mut lines = vec![first.as_str()];
+    lines.extend(std::iter::repeat_n(noise.as_str(), 6_500));
+    let (_dir, path) = fixture("noisy.jsonl", &lines);
+    let budget = 128 * 1024;
+
+    let mut page = page_within(&path, None, 10, budget).expect("page");
+    let mut requests = 1;
+    while page.records.is_empty() && page.has_earlier {
+        assert!(requests < 20, "each step must make progress");
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes.truncate(usize::try_from(page.start).expect("offset"));
+        assert_eq!(
+            bytes.last(),
+            Some(&b'\n'),
+            "the cursor sits on a line boundary"
+        );
+        page = page_within(&path, Some(page.start), 10, budget).expect("page");
+        requests += 1;
+    }
+
+    assert!(requests > 1, "the budget split the scan");
+    assert_eq!(page.records.len(), 1);
+    let text = serde_json::to_string(&page.records[0]).expect("json");
+    assert!(text.contains("buried"), "{text}");
+    assert!(!page.has_earlier);
+}
+
+#[test]
+fn a_budget_stop_inside_an_oversized_line_still_reaches_the_records_before_it() {
+    let first = user("before");
+    let huge = "x".repeat(3 * 1024 * 1024);
+    let last = user("after");
+    let (_dir, path) = fixture("huge.jsonl", &[&first, &huge, &last]);
+    let bytes = std::fs::read(&path).expect("read");
+
+    let mut page = page_within(&path, None, 10, 128 * 1024).expect("page");
+    let mut seen = Vec::new();
+    let mut stopped_inside_the_line = false;
+    let mut cursor = u64::try_from(bytes.len()).expect("length");
+    loop {
+        seen.extend(
+            page.records
+                .iter()
+                .map(|record| serde_json::to_string(record).expect("json")),
+        );
+        if !page.has_earlier {
+            break;
+        }
+        assert!(page.start < cursor, "every request moves the cursor back");
+        cursor = page.start;
+        let index = usize::try_from(cursor).expect("offset");
+        stopped_inside_the_line |= bytes[index - 1] != b'\n';
+        page = page_within(&path, Some(cursor), 10, 128 * 1024).expect("page");
+    }
+
+    assert!(
+        stopped_inside_the_line,
+        "a stop fell inside the oversized line"
+    );
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].contains("after"), "{seen:?}");
+    assert!(seen[1].contains("before"), "{seen:?}");
 }

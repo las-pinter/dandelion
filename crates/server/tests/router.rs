@@ -118,6 +118,36 @@ async fn openapi_document_exposes_health() {
     assert!(body["paths"]["/api/health"].is_object());
 }
 
+async fn post_login(password_len: usize) -> StatusCode {
+    let body = serde_json::json!({ "password": "a".repeat(password_len) }).to_string();
+    build_router(test_state().await)
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/login/password")
+                .header(header::ORIGIN, "https://example.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .expect("the request builder is valid"),
+        )
+        .await
+        .expect("the router answers")
+        .status()
+}
+
+#[tokio::test]
+async fn a_pre_session_body_over_64_kib_is_refused() {
+    assert_eq!(post_login(70 * 1024).await, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn a_pre_session_body_under_64_kib_reaches_the_handler() {
+    let status = post_login(60 * 1024).await;
+
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(status.is_client_error(), "no owner exists yet: {status}");
+}
+
 #[tokio::test]
 async fn mutating_handler_writes_one_audit_row() {
     let state = test_state().await;

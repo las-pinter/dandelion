@@ -136,7 +136,7 @@ function agentsState(overrides: Partial<AgentsState> = {}): AgentsState {
     error: null,
     busy: null,
     refresh: vi.fn<() => void>(),
-    act: vi.fn<AgentsState['act']>(async () => undefined),
+    act: vi.fn<AgentsState['act']>(async () => true),
     spawn: vi.fn<AgentsState['spawn']>(async () => null),
     ...overrides,
   }

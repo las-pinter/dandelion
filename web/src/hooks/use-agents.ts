@@ -17,8 +17,8 @@ export interface AgentsState {
   busy: string | null
   /** Fetches the snapshot again. */
   refresh: () => void
-  /** Runs one action, then reloads the snapshot. */
-  act: (terminal: string, action: AgentAction) => Promise<void>
+  /** Runs one action, then reloads the snapshot; resolves to whether it was accepted. */
+  act: (terminal: string, action: AgentAction) => Promise<boolean>
   /** Starts an agent, returning its terminal on success. */
   spawn: (request: SpawnAgentRequest) => Promise<AgentInfo | null>
 }
@@ -86,11 +86,13 @@ export function useAgents(): AgentsState {
         })
         if (failure !== undefined) {
           setError(messageOf(failure))
-          return
+          return false
         }
         reload()
+        return true
       } catch (cause: unknown) {
         setError(cause instanceof Error ? cause.message : 'the action failed')
+        return false
       } finally {
         setBusy(null)
       }

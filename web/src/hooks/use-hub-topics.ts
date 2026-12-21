@@ -29,6 +29,9 @@ interface Listener {
 let socket: WebSocket | null = null
 let timer: number | undefined
 let retries = 0
+// The last listener's leave closes the socket one tick later, so a hook whose
+// topics change (cleanup, then setup, in one commit) keeps the socket.
+let closeTimer: number | undefined
 const listeners = new Set<Listener>()
 
 function sendSubscribe(ws: WebSocket, topics: Iterable<string>) {
@@ -120,6 +123,8 @@ export function useHubTopics(topics: readonly string[], handlers: HubTopicHandle
       setConnected,
       dropped: false,
     }
+    window.clearTimeout(closeTimer)
+    closeTimer = undefined
     listeners.add(listener)
     if (!socket) {
       connect()
@@ -131,8 +136,11 @@ export function useHubTopics(topics: readonly string[], handlers: HubTopicHandle
     return () => {
       listeners.delete(listener)
       if (listeners.size === 0) {
-        disconnect()
-        return
+        window.clearTimeout(closeTimer)
+        closeTimer = window.setTimeout(() => {
+          closeTimer = undefined
+          if (listeners.size === 0) disconnect()
+        }, 0)
       }
       // A topic no remaining listener wants stops streaming: a stale
       // high-volume topic could otherwise lag the one shared socket.

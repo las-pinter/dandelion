@@ -44,6 +44,16 @@ pub fn verify(password: &str, stored: &str) -> bool {
         .is_ok()
 }
 
+/// [`verify`] on the blocking pool: argon2 is CPU- and memory-heavy and would
+/// stall an async worker, and every route on it, for the whole hash.
+///
+/// A panicked or cancelled task is a failed verification.
+pub async fn verify_blocking(password: String, stored: String) -> bool {
+    tokio::task::spawn_blocking(move || verify(&password, &stored))
+        .await
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MIN_PASSWORD_CHARS, PasswordError, hash, validate, verify};

@@ -113,6 +113,58 @@ describe('useTranscript', () => {
     expect(socket.sent).toHaveLength(2)
   })
 
+  it('asks again by itself when an earlier page comes back empty', async () => {
+    const { result } = renderHook(() => useTranscript('session-1'))
+    const socket = socketAt()
+    act(() => {
+      socket.message({
+        type: 'page',
+        records: [{ role: 'assistant', blocks: [{ kind: 'text', text: 'newer' }] }],
+        start: 10,
+        hasEarlier: true,
+      })
+    })
+    await waitFor(() => expect(result.current.hasEarlier).toBe(true))
+    const earlier = JSON.stringify({ type: 'earlier' })
+
+    act(() => result.current.loadEarlier())
+    act(() => socket.message({ type: 'earlier', records: [], start: 8, hasEarlier: true }))
+    expect(socket.sent).toEqual([earlier, earlier])
+    // Still one request in flight: a second click adds nothing.
+    act(() => result.current.loadEarlier())
+    expect(socket.sent).toHaveLength(2)
+
+    act(() => {
+      socket.message({
+        type: 'earlier',
+        records: [{ role: 'user', blocks: [{ kind: 'text', text: 'older' }] }],
+        start: 0,
+        hasEarlier: false,
+      })
+    })
+    expect(result.current.records.map((record) => record.role)).toEqual(['user', 'assistant'])
+    expect(socket.sent).toHaveLength(2)
+  })
+
+  it('stops asking after a long run of empty earlier pages', async () => {
+    const { result } = renderHook(() => useTranscript('session-1'))
+    const socket = socketAt()
+    act(() => {
+      socket.message({ type: 'page', records: [], start: 10, hasEarlier: true })
+    })
+    await waitFor(() => expect(result.current.hasEarlier).toBe(true))
+
+    act(() => result.current.loadEarlier())
+    for (let page = 0; page < 100; page += 1) {
+      act(() => socket.message({ type: 'earlier', records: [], start: 5, hasEarlier: true }))
+    }
+
+    // One click, then 64 automatic requests; the button works again after.
+    expect(socket.sent).toHaveLength(65)
+    act(() => result.current.loadEarlier())
+    expect(socket.sent).toHaveLength(66)
+  })
+
   it('reports a handshake that never opens', async () => {
     const { result } = renderHook(() => useTranscript('session-1'))
     const socket = socketAt()
@@ -255,6 +307,69 @@ describe('useTranscript reconnection', () => {
       })
 
       expect(FakeSocket.instances).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reconnects while the transcript is not written yet', () => {
+    vi.useFakeTimers()
+    try {
+      renderHook(() => useTranscript('session-1'))
+      const socket = socketAt()
+
+      act(() =>
+        socket.message({
+          type: 'error',
+          message: 'no readable transcript for this session',
+          retry: true,
+        }),
+      )
+      act(() => socket.emit('close', {}))
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+
+      expect(FakeSocket.instances).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers from an error answering an earlier-page request', () => {
+    vi.useFakeTimers()
+    try {
+      const { result } = renderHook(() => useTranscript('session-1'))
+      const first = socketAt()
+      act(() =>
+        first.message({
+          type: 'page',
+          records: [{ role: 'assistant', blocks: [{ kind: 'text', text: 'newer' }] }],
+          start: 10,
+          hasEarlier: true,
+        }),
+      )
+      act(() => result.current.loadEarlier())
+
+      act(() => first.message({ type: 'error', message: 'cannot read an earlier page' }))
+      act(() => first.emit('close', {}))
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+
+      expect(FakeSocket.instances).toHaveLength(2)
+      const second = socketAt(1)
+      act(() =>
+        second.message({
+          type: 'page',
+          records: [{ role: 'assistant', blocks: [{ kind: 'text', text: 'newer' }] }],
+          start: 10,
+          hasEarlier: true,
+        }),
+      )
+      expect(result.current.error).toBeNull()
+      act(() => result.current.loadEarlier())
+      expect(second.sent).toEqual([JSON.stringify({ type: 'earlier' })])
     } finally {
       vi.useRealTimers()
     }

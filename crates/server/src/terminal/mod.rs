@@ -100,20 +100,17 @@ impl Terminal {
         self.id
     }
 
-    /// Claims the shell for one socket.
+    /// Claims the shell for one socket; `None` while another socket holds it.
     ///
     /// A terminal serves one socket at a time: two readers on the same PTY
-    /// would split the output and the first close would kill both.
+    /// would split the output and the first close would kill both. The claim
+    /// lasts as long as the returned [`Attachment`].
     #[must_use]
-    pub fn try_attach(&self) -> bool {
+    pub fn try_attach(self: &Arc<Self>) -> Option<Attachment> {
         self.attached
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
-    }
-
-    /// Releases the shell so a later socket may attach.
-    pub fn detach(&self) {
-        self.attached.store(false, Ordering::SeqCst);
+            .then(|| Attachment(Arc::clone(self)))
     }
 
     /// The terminal's current description.
@@ -134,6 +131,26 @@ impl Terminal {
     #[must_use]
     pub fn pty(&self) -> &Arc<Pty> {
         &self.pty
+    }
+}
+
+/// One socket's claim on a terminal. Dropping it frees the terminal for a
+/// later socket, on every path: the socket closed, the handler panicked, or
+/// the HTTP upgrade failed and the socket handler never ran.
+#[derive(Debug)]
+pub struct Attachment(Arc<Terminal>);
+
+impl Attachment {
+    /// The claimed terminal.
+    #[must_use]
+    pub const fn terminal(&self) -> &Arc<Terminal> {
+        &self.0
+    }
+}
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        self.0.attached.store(false, Ordering::SeqCst);
     }
 }
 
@@ -355,18 +372,20 @@ pub async fn upgrade(
     let Some(terminal) = parse_id(&id).and_then(|id| state.terminals.get(id)) else {
         return error_response(StatusCode::NOT_FOUND, "not_found", "no such terminal");
     };
-    if !terminal.try_attach() {
+    // The claim moves into the upgrade callback; if the upgrade fails, the
+    // callback is dropped unrun and the claim with it.
+    let Some(attachment) = terminal.try_attach() else {
         return error_response(
             StatusCode::CONFLICT,
             "terminal_busy",
             "another browser session holds this terminal",
         );
-    }
+    };
 
     upgrade
         .max_message_size(ws::MAX_INPUT_BYTES)
         .max_frame_size(ws::MAX_INPUT_BYTES)
-        .on_upgrade(move |socket| ws::connection(socket, state, user, terminal))
+        .on_upgrade(move |socket| ws::connection(socket, state, user, attachment))
 }
 
 fn parse_id(raw: &str) -> Option<Uuid> {
@@ -419,14 +438,4 @@ fn terminal_error_response(error: &TerminalError) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{UNATTACHED_TTL_SECS, stale};
-
-    #[test]
-    fn unattached_shells_age_out() {
-        assert!(!stale(true, 0, 10_000), "an attached shell is never reaped");
-        assert!(!stale(false, 100, 100 + UNATTACHED_TTL_SECS - 1));
-        assert!(stale(false, 100, 100 + UNATTACHED_TTL_SECS));
-        assert!(stale(false, 100, 100 + 3_600));
-    }
-}
+mod tests;

@@ -89,3 +89,47 @@ async fn the_attach_socket_observes_output_and_drops_input() {
     socket.close(None).await.expect("close");
     assert_eq!(attach.next_command(WAIT).await, AttachCommand::Close);
 }
+
+/// Opens the pane socket and ends its attach stream with `end`, returning the
+/// browser's last message.
+async fn last_message_after(end: impl AsyncFnOnce(fake::FakeAttach)) -> serde_json::Value {
+    let backend = FakeBackend::new(Behaviour::Normal);
+    let state = agents_state(&backend).await;
+    let cookie = session_cookie(&state).await;
+    let address = spawn_server(state).await;
+    let mut socket = handshake(
+        address,
+        &format!("/api/agents/{TERMINAL}/ws"),
+        Some(&cookie),
+        Some(ORIGIN),
+    )
+    .await
+    .expect("agent handshake");
+    end(backend.attach_side(WAIT).await).await;
+
+    let frame = tokio::time::timeout(WAIT, socket.next())
+        .await
+        .expect("a frame within the timeout")
+        .expect("a frame")
+        .expect("a readable frame");
+    let Message::Text(text) = frame else {
+        panic!("expected a closed message, got {frame:?}");
+    };
+    serde_json::from_str(&text).expect("json")
+}
+
+#[tokio::test]
+async fn a_failed_attach_stream_tells_the_browser_before_closing() {
+    let message = last_message_after(async |attach| attach.send_failure().await).await;
+
+    assert_eq!(message["type"], "closed");
+    assert_eq!(message["reason"], "the agent stream failed");
+}
+
+#[tokio::test]
+async fn an_attach_stream_that_just_ends_tells_the_browser_too() {
+    let message = last_message_after(async |attach| drop(attach)).await;
+
+    assert_eq!(message["type"], "closed");
+    assert_eq!(message["reason"], "the agent stream ended");
+}

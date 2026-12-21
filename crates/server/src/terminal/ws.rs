@@ -14,7 +14,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
-use super::{ACTOR, Terminal};
+use super::{ACTOR, Attachment};
 use crate::{
     audit::AuditEntry,
     auth::{Revocation, middleware::RequestUser},
@@ -120,13 +120,15 @@ pub async fn connection(
     socket: WebSocket,
     state: AppState,
     user: RequestUser,
-    terminal: Arc<Terminal>,
+    attachment: Attachment,
 ) {
+    let terminal = Arc::clone(attachment.terminal());
     let Ok(mut io) = Io::start(terminal.pty()) else {
         tracing::error!("cannot start the terminal I/O threads");
-        terminal.detach();
         return;
     };
+    // The socket drives a shell, so taking it is a control action.
+    audit_socket(&state, terminal.id(), "terminal.attach", "socket_attached").await;
     let (mut sink, mut stream) = socket.split();
 
     let mut revocations = state.auth.subscribe_revocations();
@@ -182,22 +184,22 @@ pub async fn connection(
     // Free the slot before joining anything: the shell kill ends the reader,
     // and the bounded join below covers a process that outlives it.
     terminal.pty().kill();
-    terminal.detach();
+    drop(attachment);
     if let Err(error) = state.terminals.close(terminal.id()) {
         tracing::debug!(%error, "the terminal was already closed");
     }
-    audit_close(&state, terminal.id()).await;
+    audit_socket(&state, terminal.id(), "terminal.close", "socket_closed").await;
     io.shutdown().await;
 }
 
-/// Records the socket-driven close so the audit trail has both ends.
-async fn audit_close(state: &AppState, id: uuid::Uuid) {
-    let detail = serde_json::json!({ "outcome": "socket_closed" }).to_string();
+/// Records the socket's attach and its close, so the trail has both ends.
+async fn audit_socket(state: &AppState, id: uuid::Uuid, action: &str, outcome: &str) {
+    let detail = serde_json::json!({ "outcome": outcome }).to_string();
     if let Err(error) = state
         .audit
         .record(AuditEntry {
             actor: ACTOR,
-            action: "terminal.close",
+            action,
             target: &format!("terminal:{id}"),
             detail: Some(&detail),
         })

@@ -1,7 +1,9 @@
 //! herdr-core event subscriptions.
 
+use std::time::Duration;
+
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -19,6 +21,11 @@ use super::wire::SubscribeResult;
 
 /// How many events may wait for the consumer before the core is slowed down.
 const CHANNEL_CAPACITY: usize = 256;
+
+/// How long the stream may stay silent: three of the core's 15 s heartbeats.
+/// A core that is wedged but keeps its socket open is noticed here, and the
+/// consumer resubscribes.
+const HEARTBEAT_SILENCE: Duration = Duration::from_secs(45);
 
 type EventSender = mpsc::Sender<Result<BackendEvent, TerminalError>>;
 
@@ -43,7 +50,7 @@ pub(crate) async fn subscribe(
         .await
         .map_err(|_| TerminalError::Closed)?;
 
-    tokio::spawn(run(reader, sender, gate));
+    tokio::spawn(run(reader, sender, gate, HEARTBEAT_SILENCE));
     Ok(EventStream::new(receiver))
 }
 
@@ -65,9 +72,12 @@ async fn read_snapshot(
     reader: &mut BufReader<UnixStream>,
 ) -> Result<SubscribeResult, TerminalError> {
     let mut line = String::new();
-    let read = timeout(CALL_TIMEOUT, reader.read_line(&mut line))
-        .await
-        .map_err(|_| TerminalError::Timeout)??;
+    let read = timeout(
+        CALL_TIMEOUT,
+        crate::util::read_bounded_line(reader, &mut line),
+    )
+    .await
+    .map_err(|_| TerminalError::Timeout)??;
     if read == 0 {
         return Err(TerminalError::Protocol(
             "core closed the subscription without a snapshot".into(),
@@ -93,13 +103,32 @@ fn resync_from(snapshot: SubscribeResult) -> Resync {
     }
 }
 
-/// Reads notifications until the core closes the stream or the consumer goes
-/// away.
-async fn run(mut reader: BufReader<UnixStream>, sender: EventSender, mut gate: EventGate) {
+/// Reads notifications until the core closes the stream, stays silent for
+/// `silence`, or the consumer goes away.
+async fn run(
+    mut reader: BufReader<UnixStream>,
+    sender: EventSender,
+    mut gate: EventGate,
+    silence: Duration,
+) {
     let mut line = String::new();
     loop {
         line.clear();
-        match reader.read_line(&mut line).await {
+        let Ok(read) = timeout(
+            silence,
+            crate::util::read_bounded_line(&mut reader, &mut line),
+        )
+        .await
+        else {
+            let _ = sender
+                .send(Err(TerminalError::Unavailable(format!(
+                    "herdr-core sent nothing for {} s",
+                    silence.as_secs()
+                ))))
+                .await;
+            return;
+        };
+        match read {
             Ok(0) => {
                 let _ = sender
                     .send(Err(TerminalError::Unavailable(
@@ -320,5 +349,49 @@ mod tests {
 
         server.await.expect("server");
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[tokio::test]
+    async fn a_silent_core_ends_the_stream_so_the_consumer_resubscribes() {
+        let (ours, theirs) = tokio::net::UnixStream::pair().expect("socket pair");
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(super::run(
+            BufReader::new(ours),
+            sender,
+            crate::events::EventGate::new(),
+            Duration::from_millis(50),
+        ));
+
+        let ended = timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("the silence is noticed")
+            .expect("an event")
+            .expect_err("the stream reports a failure");
+
+        assert!(matches!(ended, TerminalError::Unavailable(_)), "{ended:?}");
+        drop(theirs);
+    }
+
+    #[tokio::test]
+    async fn heartbeats_keep_a_quiet_stream_open() {
+        let (ours, mut theirs) = tokio::net::UnixStream::pair().expect("socket pair");
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        tokio::spawn(super::run(
+            BufReader::new(ours),
+            sender,
+            crate::events::EventGate::new(),
+            Duration::from_millis(200),
+        ));
+
+        for seq in 1..=4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let beat = notification("heartbeat", json!({ "seq": seq }));
+            theirs.write_all(beat.as_bytes()).await.expect("heartbeat");
+            let event = timeout(Duration::from_secs(2), receiver.recv())
+                .await
+                .expect("an event")
+                .expect("the stream is open");
+            assert_eq!(event.expect("no failure"), BackendEvent::Heartbeat { seq });
+        }
     }
 }

@@ -26,7 +26,10 @@ pub use types::{
     SetupTokenRequest, TokenQuery,
 };
 
-use std::time::Duration;
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -37,9 +40,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use tokio::sync::MutexGuard;
 use uuid::Uuid;
 
-use crate::{audit::AuditEntry, auth::middleware::error_response, state::AppState};
+use crate::{
+    audit::AuditEntry,
+    auth::{middleware::error_response, rate_limit::Factor},
+    state::AppState,
+};
 
 /// Public auth routes: everything needed before a session exists.
 pub fn public() -> Router<AppState> {
@@ -69,15 +77,21 @@ pub(super) type ApiResult<T> = Result<T, Response>;
 /// tailscaled and local processes can reach it, and tailscaled sets the
 /// header for remote tailnet clients. The last hop is the one tailscaled
 /// wrote; earlier hops could be client-supplied.
+///
+/// The source keys the throttle and lands in audit rows, so only a parsed IP
+/// address (with or without a port) is kept; anything else from a local
+/// caller becomes `invalid` rather than storing caller-chosen text.
 pub(super) fn request_source(headers: &HeaderMap) -> String {
-    headers
+    let Some(hop) = headers
         .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("local")
-        .to_owned()
+        .map(|value| value.to_str().unwrap_or_default())
+        .map(|value| value.rsplit(',').next().unwrap_or_default().trim())
+    else {
+        return "local".to_owned();
+    };
+    hop.parse::<IpAddr>()
+        .or_else(|_| hop.parse::<SocketAddr>().map(|address| address.ip()))
+        .map_or_else(|_| "invalid".to_owned(), |ip| ip.to_string())
 }
 
 pub(super) async fn factor_state(state: &AppState) -> ApiResult<(bool, bool)> {
@@ -132,18 +146,57 @@ pub(super) async fn throttle(state: &AppState, source: &str, now: i64) -> ApiRes
     Err(throttled(retry))
 }
 
+/// How long a password attempt waits for the one before it.
+const PASSWORD_GATE_WAIT: Duration = Duration::from_secs(5);
+/// The `Retry-After` for an attempt that could not enter the gate.
+const PASSWORD_GATE_RETRY: Duration = Duration::from_secs(1);
+
+/// Waits for the password gate; a request that cannot enter in time is
+/// refused, so a flood cannot queue work without bound.
+pub(super) async fn enter_password_gate(state: &AppState) -> ApiResult<MutexGuard<'_, ()>> {
+    tokio::time::timeout(PASSWORD_GATE_WAIT, state.auth.password_gate().lock())
+        .await
+        .map_err(|_| {
+            retry_later(
+                PASSWORD_GATE_RETRY,
+                "login_busy",
+                "another sign-in is in progress; try again",
+            )
+        })
+}
+
+/// Refuses a password attempt while the password budget, shared by every
+/// source, is spent. The passkey routes never check it.
+pub(super) async fn throttle_password(state: &AppState, now: i64) -> ApiResult<()> {
+    let Some(retry) = state
+        .auth
+        .limiter()
+        .password_retry_after(now)
+        .await
+        .map_err(internal)?
+    else {
+        return Ok(());
+    };
+    tracing::warn!(
+        retry_secs = retry.as_secs(),
+        "password login refused: the shared password budget is spent"
+    );
+    Err(throttled(retry))
+}
+
 pub(super) async fn login_failed(
     state: &AppState,
     source: &str,
-    factor: &str,
+    factor: Factor,
     now: i64,
 ) -> ApiResult<()> {
     state
         .auth
         .limiter()
-        .record_failure(source, now)
+        .record_failure(source, factor, now)
         .await
         .map_err(internal)?;
+    let factor = factor.as_str();
     tracing::warn!(%source, factor, "failed login");
     audit(
         state,
@@ -183,12 +236,16 @@ pub(super) fn with_cleared_cookie(state: &AppState) -> Response {
 }
 
 fn throttled(retry: Duration) -> Response {
-    let seconds = retry.as_secs().max(1);
-    let mut response = error_response(
-        StatusCode::TOO_MANY_REQUESTS,
+    retry_later(
+        retry,
         "rate_limited",
         "too many failed attempts; wait before trying again",
-    );
+    )
+}
+
+fn retry_later(retry: Duration, code: &str, message: &str) -> Response {
+    let seconds = retry.as_secs().max(1);
+    let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, code, message);
     if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
         response.headers_mut().insert(RETRY_AFTER, value);
     }
@@ -245,5 +302,29 @@ mod tests {
 
         assert_eq!(request_source(&headers), "100.64.0.1");
         assert_eq!(request_source(&HeaderMap::new()), "local");
+    }
+
+    fn source_of(value: &str) -> String {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_str(value).expect("header value"),
+        );
+        request_source(&headers)
+    }
+
+    #[test]
+    fn a_forwarded_address_keeps_only_its_ip() {
+        assert_eq!(source_of("fd7a:115c:a1e0::1"), "fd7a:115c:a1e0::1");
+        assert_eq!(source_of("100.64.0.1:51234"), "100.64.0.1");
+        assert_eq!(source_of("[fd7a:115c:a1e0::1]:443"), "fd7a:115c:a1e0::1");
+    }
+
+    #[test]
+    fn a_forwarded_value_that_is_not_an_address_is_not_stored() {
+        let long = "x".repeat(4_000);
+        for value in ["", "not-an-ip", "1.2.3.4; DROP", long.as_str()] {
+            assert_eq!(source_of(value), "invalid", "value: {value:.20}");
+        }
     }
 }

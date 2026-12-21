@@ -9,7 +9,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -126,6 +129,14 @@ pub enum Behaviour {
     Normal,
     Blocked,
     Missing,
+    /// The spawned command ends at once with exit code 127.
+    Exits,
+    /// Live without an agent kind on the first poll, then a reporting agent.
+    ReportsLate,
+    /// Live without an agent kind, so the grace deadline expires.
+    StaysLive,
+    /// Placement in the GUI layout fails, but the spawn must still succeed.
+    PlacementFails,
 }
 
 #[derive(Debug, Default)]
@@ -136,6 +147,8 @@ pub struct Recorded {
     pub interrupted: Vec<String>,
     pub killed: Vec<String>,
     pub attach: Option<AttachOptions>,
+    /// Placement calls as `(terminal, tab_name)`.
+    pub placed: Vec<(String, String)>,
 }
 
 /// The test-facing half of an attach session.
@@ -161,12 +174,22 @@ impl FakeAttach {
             .await
             .expect("the attach session is open");
     }
+
+    /// Fails the attach stream, as a broken backend connection would.
+    pub async fn send_failure(&self) {
+        self.events
+            .send(Err(TerminalError::Protocol("broken frame".into())))
+            .await
+            .expect("the attach session is open");
+    }
 }
 
 #[derive(Debug)]
 pub struct FakeBackend {
     pub behaviour: Behaviour,
     pub recorded: Mutex<Recorded>,
+    /// How many times `get` was called, so a late report can key off it.
+    get_calls: AtomicUsize,
     attach_side: tokio::sync::Mutex<Option<FakeAttach>>,
 }
 
@@ -175,8 +198,14 @@ impl FakeBackend {
         Arc::new(Self {
             behaviour,
             recorded: Mutex::new(Recorded::default()),
+            get_calls: AtomicUsize::new(0),
             attach_side: tokio::sync::Mutex::new(None),
         })
+    }
+
+    /// How many times `get` has been called.
+    pub fn get_calls(&self) -> usize {
+        self.get_calls.load(Ordering::SeqCst)
     }
 
     pub fn terminal() -> TerminalInfo {
@@ -196,6 +225,14 @@ impl FakeBackend {
             exit_code: None,
             finished_reason: None,
         }
+    }
+
+    /// A live terminal that has not reported an agent kind yet.
+    pub fn live_without_agent() -> TerminalInfo {
+        let mut terminal = Self::terminal();
+        terminal.agent_kind = None;
+        terminal.agent_state = None;
+        terminal
     }
 
     /// Waits for the attach session the socket opened.
@@ -236,7 +273,21 @@ impl TerminalBackend for FakeBackend {
     }
 
     async fn get(&self, id: &TerminalId) -> Result<TerminalInfo, TerminalError> {
-        Err(TerminalError::NotFound(id.to_string()))
+        let seen = self.get_calls.fetch_add(1, Ordering::SeqCst);
+        match self.behaviour {
+            Behaviour::Exits => {
+                let mut terminal = Self::terminal();
+                terminal.lifecycle = TerminalLifecycle::Finished;
+                terminal.exit_code = Some(127);
+                terminal.agent_kind = None;
+                terminal.agent_state = None;
+                Ok(terminal)
+            }
+            Behaviour::ReportsLate if seen == 0 => Ok(Self::live_without_agent()),
+            Behaviour::ReportsLate => Ok(Self::terminal()),
+            Behaviour::StaysLive => Ok(Self::live_without_agent()),
+            _ => Err(TerminalError::NotFound(id.to_string())),
+        }
     }
 
     async fn subscribe(&self, _filter: &TerminalFilter) -> Result<EventStream, TerminalError> {
@@ -281,7 +332,12 @@ impl TerminalBackend for FakeBackend {
                 return Err(TerminalError::Blocked("permission".to_owned()));
             }
             Behaviour::Missing => return Err(TerminalError::NotFound(id.to_string())),
-            Behaviour::Normal | Behaviour::Blocked => {}
+            Behaviour::Normal
+            | Behaviour::Blocked
+            | Behaviour::Exits
+            | Behaviour::ReportsLate
+            | Behaviour::StaysLive
+            | Behaviour::PlacementFails => {}
         }
         let mut recorded = self.recorded.lock().expect("recorded");
         recorded.texts.push((id.to_string(), text.to_owned()));
@@ -327,9 +383,33 @@ impl TerminalBackend for FakeBackend {
     }
 
     async fn spawn(&self, spec: &SpawnSpec) -> Result<TerminalInfo, TerminalError> {
-        assert_eq!(spec.line.as_deref(), Some("claude"));
+        let [shell, flag, line] = spec.argv.as_slice() else {
+            panic!("the line must run through the owner's shell");
+        };
+        assert_ne!(shell.as_str(), "");
+        assert_eq!(flag, "-ic");
+        assert_eq!(line, "claude");
         assert_eq!(spec.cwd.as_deref(), Some("/home/dev/worktree"));
-        Ok(Self::terminal())
+        Ok(match self.behaviour {
+            Behaviour::ReportsLate | Behaviour::StaysLive => Self::live_without_agent(),
+            _ => Self::terminal(),
+        })
+    }
+
+    async fn place_in_layout(
+        &self,
+        terminal: &TerminalInfo,
+        tab_name: &str,
+    ) -> Result<(), TerminalError> {
+        self.recorded
+            .lock()
+            .expect("recorded")
+            .placed
+            .push((terminal.id.to_string(), tab_name.to_owned()));
+        if self.behaviour == Behaviour::PlacementFails {
+            return Err(TerminalError::Unavailable("no layout".to_owned()));
+        }
+        Ok(())
     }
 
     async fn attach(

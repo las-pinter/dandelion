@@ -2,6 +2,7 @@
 
 pub mod attach;
 pub mod client;
+pub mod layout;
 pub mod map;
 pub mod subscribe;
 pub mod wire;
@@ -290,6 +291,14 @@ impl TerminalBackend for HerdrCoreBackend {
         }
         let terminal: Terminal = self.call("terminal.run", Value::Object(params)).await?;
         Ok(map::terminal_info(terminal))
+    }
+
+    async fn place_in_layout(
+        &self,
+        terminal: &TerminalInfo,
+        tab_name: &str,
+    ) -> Result<(), TerminalError> {
+        self.place_in_layout_impl(terminal, tab_name).await
     }
 
     async fn attach(

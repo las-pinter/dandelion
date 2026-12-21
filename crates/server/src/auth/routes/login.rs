@@ -10,13 +10,13 @@ use webauthn_rs::prelude::{Passkey, PublicKeyCredential};
 
 use crate::{
     app::ApiError,
-    auth::{password, session::now_millis, store::StoredPasskey},
+    auth::{password, rate_limit::Factor, session::now_millis, store::StoredPasskey},
     state::AppState,
 };
 
 use super::{
-    ApiResult, audit, bad_request, internal, login_failed, parse_ceremony, request_source,
-    throttle,
+    ApiResult, audit, bad_request, enter_password_gate, internal, login_failed, parse_ceremony,
+    request_source, throttle, throttle_password,
     types::{
         ChallengeResponse, FinishAuthenticationRequest, LoginPasswordRequest, SessionResponse,
     },
@@ -30,9 +30,12 @@ pub async fn login_password(
     headers: HeaderMap,
     Json(request): Json<LoginPasswordRequest>,
 ) -> ApiResult<Response> {
-    let now = now_millis();
     let source = request_source(&headers);
+    // Held until the attempt is decided, so the next one sees its failure.
+    let _gate = enter_password_gate(&state).await?;
+    let now = now_millis();
     throttle(&state, &source, now).await?;
+    throttle_password(&state, now).await?;
 
     let Some(owner) = state.auth.store().owner().await.map_err(internal)? else {
         return Err(bad_request(
@@ -47,8 +50,8 @@ pub async fn login_password(
         ));
     };
 
-    if !password::verify(&request.password, stored) {
-        login_failed(&state, &source, "password", now).await?;
+    if !password::verify_blocking(request.password, stored.to_owned()).await {
+        login_failed(&state, &source, Factor::Password, now).await?;
         return Err(crate::auth::middleware::error_response(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",
@@ -143,7 +146,7 @@ pub async fn login_passkey_finish(
     {
         Ok(result) if result.user_verified() => result,
         _ => {
-            login_failed(&state, &source, "passkey", now).await?;
+            login_failed(&state, &source, Factor::Passkey, now).await?;
             return Err(crate::auth::middleware::error_response(
                 StatusCode::UNAUTHORIZED,
                 "invalid_credentials",
@@ -159,7 +162,7 @@ pub async fn login_passkey_finish(
         .await
         .map_err(internal)?
     else {
-        login_failed(&state, &source, "passkey", now).await?;
+        login_failed(&state, &source, Factor::Passkey, now).await?;
         return Err(crate::auth::middleware::error_response(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",

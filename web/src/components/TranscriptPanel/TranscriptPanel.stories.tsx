@@ -98,6 +98,31 @@ export const Empty: Story = {
   args: { records: [], hasEarlier: false },
 }
 
+const call = (offset: number, name: string, summary: string): TranscriptRecord => ({
+  offset,
+  role: 'assistant',
+  blocks: [{ kind: 'tool_use', id: `toolu_${offset}`, name, summary, input: '{}' }],
+})
+
+/** A phone folds an earlier run of tool calls; the newest run stays open. */
+export const FoldedTools: Story = {
+  args: {
+    foldTools: true,
+    hasEarlier: false,
+    records: [
+      { offset: 0, role: 'assistant', blocks: [{ kind: 'text', text: 'Looking around.' }] },
+      call(1, 'Bash', 'git status'),
+      call(2, 'Read', 'web/src/lib/transcript.ts'),
+      call(3, 'Grep', 'groupRecords'),
+      call(4, 'Read', 'TranscriptPanel.tsx'),
+      { offset: 5, role: 'assistant', blocks: [{ kind: 'text', text: 'Now the fix.' }] },
+      call(6, 'Edit', 'transcript.ts'),
+      call(7, 'Edit', 'TranscriptPanel.tsx'),
+      call(8, 'Bash', 'just check'),
+    ],
+  },
+}
+
 export const Failed: Story = {
   args: { records: [], loading: false, error: 'cannot read the transcript' },
 }

@@ -11,6 +11,8 @@ import {
 const MAX_RETRY_MS = 30_000
 /** Records kept from the live tail; "load earlier" pages are added on top. */
 const KEEP_RECORDS = 500
+/** Empty earlier pages fetched for one click before the hook gives up. */
+const MAX_EMPTY_PAGES = 64
 
 export interface TranscriptState {
   /** Records oldest first. */
@@ -76,6 +78,8 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
     let retries = 0
     let timer: number | undefined
     let active: WebSocket | null = null
+    // Empty earlier pages asked for in a row on behalf of one click.
+    let emptyPages = 0
     fatalRef.current = false
     liveRef.current = 0
     pagingRef.current = false
@@ -91,7 +95,6 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
       socketRef.current = socket
       socket.addEventListener('open', () => {
         opened = true
-        retries = 0
       })
       socket.addEventListener('message', (event) => {
         if (stopped) return
@@ -109,6 +112,8 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
         }
         if (frame.type === 'page') {
           liveRef.current = 0
+          retries = 0
+          emptyPages = 0
           apply(() => ({
             records: frame.records,
             hasEarlier: frame.hasEarlier,
@@ -118,6 +123,21 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
           return
         }
         if (frame.type === 'earlier') {
+          // The server bounds how far back one page reads, so a stretch of
+          // huge or hidden lines can return no records but more to come. Ask
+          // again at once: a click must always show something. The cap stops
+          // a server that never moves its cursor.
+          if (
+            pagingRef.current &&
+            frame.records.length === 0 &&
+            frame.hasEarlier &&
+            emptyPages < MAX_EMPTY_PAGES
+          ) {
+            emptyPages += 1
+            socket.send(JSON.stringify({ type: 'earlier' }))
+            return
+          }
+          emptyPages = 0
           pagingRef.current = false
           apply((current) => ({
             records: withEarlier(current.records, frame.records),
@@ -130,8 +150,18 @@ export function useTranscript(sessionId: string | null, agent?: string | null): 
           return
         }
         if (frame.type === 'error') {
-          fatalRef.current = true
           apply(() => ({ error: frame.message, loading: false }))
+          const wasPaging = pagingRef.current
+          pagingRef.current = false
+          if (frame.retry === true || wasPaging) {
+            // Retryable: a fresh session writes its transcript on the first
+            // message. While paging: the error is about that page, not the
+            // transcript. Either way, close so the reconnect loop tries again
+            // with backoff and the next socket starts from a fresh page.
+            socket.close()
+            return
+          }
+          fatalRef.current = true
         }
       })
       socket.addEventListener('close', () => {

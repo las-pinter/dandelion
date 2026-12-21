@@ -58,7 +58,28 @@ afterEach(() => {
 })
 
 describe('useHubTopics', () => {
-  it('shares one socket between the hooks on a page and routes by topic', () => {
+  it('keeps the socket when the only hook changes its topics', async () => {
+    const { rerender } = renderHook(
+      ({ topics }) => useHubTopics(topics, { onEvent: () => undefined }),
+      { initialProps: { topics: ['agents'] } },
+    )
+    const socket = FakeSocket.instances[0]
+    if (!socket) return
+    act(() => socket.open())
+    socket.sent.length = 0
+
+    rerender({ topics: ['system.metrics'] })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(FakeSocket.instances).toHaveLength(1)
+    expect(socket.closed).toBe(false)
+    expect(socket.sent.map((text) => JSON.parse(text) as unknown)).toEqual([
+      { type: 'unsubscribe', topics: ['agents'] },
+      { type: 'subscribe', topics: ['system.metrics'] },
+    ])
+  })
+
+  it('shares one socket between the hooks on a page and routes by topic', async () => {
     const onAgents = vi.fn<() => void>()
     const onMetrics = vi.fn<() => void>()
 
@@ -87,7 +108,7 @@ describe('useHubTopics', () => {
     expect(socket.closed).toBe(false)
 
     metrics.unmount()
-    expect(socket.closed).toBe(true)
+    await waitFor(() => expect(socket.closed).toBe(true))
   })
 
   it('unsubscribes a topic when its last hook leaves', () => {

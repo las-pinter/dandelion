@@ -41,6 +41,14 @@ pub trait TerminalBackend: Send + Sync {
     /// Returns [`TerminalError::NotFound`] when the terminal does not exist.
     async fn get(&self, id: &TerminalId) -> Result<TerminalInfo, TerminalError>;
 
+    /// Whether [`get`](Self::get) reports a terminal's finished state.
+    ///
+    /// A caller that watches a new terminal for an immediate exit needs this;
+    /// a backend that always reports its panes as live cannot answer.
+    fn reports_exit(&self) -> bool {
+        true
+    }
+
     /// Subscribes to changes.
     ///
     /// The first item is a resync snapshot, and another follows after the
@@ -124,6 +132,24 @@ pub trait TerminalBackend: Send + Sync {
     ///
     /// Returns [`TerminalError::ReadOnly`] for a read-only backend.
     async fn spawn(&self, spec: &SpawnSpec) -> Result<TerminalInfo, TerminalError>;
+
+    /// Places a terminal in the layout a GUI client will show.
+    ///
+    /// The default is a no-op. A backend whose GUI keeps its own layout, such
+    /// as herdr-app, overrides it. A caller must treat a failure as a warning:
+    /// the terminal runs either way.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's error when the layout cannot be written.
+    async fn place_in_layout(
+        &self,
+        terminal: &TerminalInfo,
+        tab_name: &str,
+    ) -> Result<(), TerminalError> {
+        let _ = (terminal, tab_name);
+        Ok(())
+    }
 
     /// Attaches a byte stream.
     ///

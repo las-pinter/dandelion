@@ -1,29 +1,21 @@
-import {
-  createContext,
-  memo,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranscript } from '@/hooks/use-transcript'
 import {
   derive,
+  foldToolRuns,
   formatTime,
   groupRecords,
+  type GroupItem,
   isShown,
-  safeImageSource,
   subagentFor,
   type SubagentInfo,
   type TranscriptBlock,
   type TranscriptRecord,
 } from '@/lib/transcript'
 import { cn } from '@/lib/utils'
+import { PinToBottom } from './pin-to-bottom'
+import { Markdown } from './TranscriptMarkdown'
 
 export interface TranscriptPanelProps {
   /** Claude Code session whose transcript is read. */
@@ -34,6 +26,8 @@ export interface TranscriptPanelProps {
   className?: string
   /** The region's accessible name. */
   label?: string
+  /** Folds each earlier run of tool calls into one row; a phone sets it. */
+  foldTools?: boolean
 }
 
 /**
@@ -42,7 +36,13 @@ export interface TranscriptPanelProps {
  * Read-only: the transcript comes from Claude Code's own file, unknown record
  * types never reach here, and the raw terminal stays the ground truth.
  */
-export function TranscriptPanel({ sessionId, agent, className, label }: TranscriptPanelProps) {
+export function TranscriptPanel({
+  sessionId,
+  agent,
+  className,
+  label,
+  foldTools,
+}: TranscriptPanelProps) {
   const state = useTranscript(sessionId, agent)
 
   if (!sessionId) {
@@ -57,6 +57,7 @@ export function TranscriptPanel({ sessionId, agent, className, label }: Transcri
     <TranscriptView
       className={className}
       label={label}
+      foldTools={foldTools}
       sessionId={sessionId}
       records={state.records}
       subagents={state.subagents}
@@ -88,6 +89,8 @@ export interface TranscriptViewProps {
   className?: string
   /** The region's accessible name. */
   label?: string
+  /** Folds each earlier run of tool calls into one row. */
+  foldTools?: boolean
 }
 
 /** The conversation pane shared by the socket and the stories. */
@@ -101,11 +104,32 @@ export function TranscriptView({
   onLoadEarlier,
   className,
   label = 'Transcript',
+  foldTools = false,
 }: TranscriptViewProps) {
   // A tool result shows under its call; one whose call is on another page
   // stays a row of its own. Both lookups are derived once per page change.
   const { callIds, results } = useMemo(() => derive(records), [records])
   const groups = useMemo(() => groupRecords(records, callIds), [records, callIds])
+  // The newest run stays open: it is what the agent is doing now.
+  const items = useMemo(
+    () =>
+      groups.map((group, index) =>
+        foldTools
+          ? foldToolRuns(group.records, callIds, index === groups.length - 1)
+          : group.records.map((record): GroupItem => ({ kind: 'record', record })),
+      ),
+    [groups, callIds, foldTools],
+  )
+  const recordView = (record: TranscriptRecord, key: string | number) => (
+    <RecordView
+      key={key}
+      record={record}
+      results={results}
+      callIds={callIds}
+      subagents={subagents}
+      sessionId={sessionId}
+    />
+  )
   const scroller = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -196,7 +220,7 @@ export function TranscriptView({
                 </Button>
               </div>
             )}
-            {groups.map((group) => (
+            {groups.map((group, groupIndex) => (
               <div
                 key={group.key}
                 className={cn(
@@ -218,16 +242,26 @@ export function TranscriptView({
                   )}
                 </p>
                 <div className="flex flex-col gap-3">
-                  {group.records.map((record, index) => (
-                    <RecordView
-                      key={record.offset ?? `${group.key}-${index}`}
-                      record={record}
-                      results={results}
-                      callIds={callIds}
-                      subagents={subagents}
-                      sessionId={sessionId}
-                    />
-                  ))}
+                  {items[groupIndex]?.map((item, index) =>
+                    item.kind === 'record' ? (
+                      recordView(item.record, item.record.offset ?? `${group.key}-${index}`)
+                    ) : (
+                      <details
+                        key={`tools-${item.records[0]?.offset ?? index}`}
+                        className="min-w-0 rounded-md border border-dashed px-2 text-xs"
+                      >
+                        <summary className="flex min-h-10 cursor-pointer items-center gap-1 text-muted-foreground">
+                          <span className="font-medium">{item.calls} tool calls</span>
+                          <span className="truncate font-mono">· {item.names.join(', ')}</span>
+                        </summary>
+                        <div className="flex flex-col gap-3 pb-2">
+                          {item.records.map((record, inner) =>
+                            recordView(record, record.offset ?? `${group.key}-${index}-${inner}`),
+                          )}
+                        </div>
+                      </details>
+                    ),
+                  )}
                 </div>
               </div>
             ))}
@@ -256,9 +290,6 @@ const ROLE: Record<TranscriptRecord['role'], { label: string; text: string }> = 
   assistant: { label: 'Claude', text: 'text-primary' },
   system: { label: 'System', text: 'text-muted-foreground' },
 }
-
-/** Re-pins the list to the newest record after content above it grows. */
-const PinToBottom = createContext<() => void>(() => undefined)
 
 function RecordView({
   record,
@@ -408,43 +439,3 @@ function SubagentRun({
     </details>
   )
 }
-
-/** Rendered markdown; raw HTML never reaches the DOM. */
-const MARKDOWN_COMPONENTS: Components = {
-  a: ({ href, children }) => (
-    <a className="underline" href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  ),
-  img: TranscriptImage,
-}
-
-/** An https image that re-pins the list once it grows into place. */
-function TranscriptImage({ src, alt }: { src?: string | Blob; alt?: string }) {
-  const pin = useContext(PinToBottom)
-  const safe = typeof src === 'string' ? safeImageSource(src) : null
-  if (!safe) {
-    return <span className="text-muted-foreground">[{alt ?? 'image'}]</span>
-  }
-  return (
-    <img
-      className="h-auto max-h-80 max-w-full rounded object-contain"
-      src={safe}
-      alt={alt ?? ''}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onLoad={pin}
-    />
-  )
-}
-
-const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return (
-    <div className="max-w-none break-words text-sm leading-relaxed [&_a]:underline [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs [&_h1]:mb-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mb-2 [&_h2]:text-sm [&_h2]:font-semibold [&_ol]:mb-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-2 [&_pre]:mb-2 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_ul]:mb-2 [&_ul]:list-disc [&_ul]:pl-5">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
-        {text}
-      </ReactMarkdown>
-    </div>
-  )
-})

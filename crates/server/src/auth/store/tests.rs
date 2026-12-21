@@ -71,6 +71,24 @@ async fn deleting_sessions_scopes_to_the_user() {
 }
 
 #[tokio::test]
+async fn only_expired_sessions_are_swept() {
+    let store = store().await;
+    let owner = store.ensure_owner(1).await.expect("owner");
+    for (hash, expires_at) in [("old", 50), ("edge", 100), ("live", 101)] {
+        store
+            .insert_session(hash, &owner.id, 1, expires_at)
+            .await
+            .expect("insert");
+    }
+
+    assert_eq!(store.delete_expired_sessions(100).await.expect("sweep"), 2);
+
+    assert!(store.session("old").await.expect("read").is_none());
+    assert!(store.session("edge").await.expect("read").is_none());
+    assert!(store.session("live").await.expect("read").is_some());
+}
+
+#[tokio::test]
 async fn setup_tokens_are_single_use() {
     let store = store().await;
     store
@@ -115,15 +133,57 @@ async fn expired_setup_tokens_are_invalid() {
 async fn failures_are_counted_per_source() {
     let store = store().await;
     for now in [10, 20, 30] {
-        store.record_failure("a", now).await.expect("record");
+        store
+            .record_failure("a", "passkey", now)
+            .await
+            .expect("record");
     }
-    store.record_failure("b", 20).await.expect("record");
+    store
+        .record_failure("b", "passkey", 20)
+        .await
+        .expect("record");
 
     assert_eq!(store.failures_since("a", 0).await.expect("count"), 3);
     assert_eq!(store.failures_since("a", 19).await.expect("count"), 2);
     assert_eq!(store.failures_since("a", 20).await.expect("count"), 1);
     assert_eq!(store.failures_since("b", 0).await.expect("count"), 1);
     assert_eq!(store.last_failure("a").await.expect("last"), Some(30));
+}
+
+#[tokio::test]
+async fn failures_are_counted_per_factor_across_sources() {
+    let store = store().await;
+    store
+        .record_failure("a", "password", 10)
+        .await
+        .expect("record");
+    store
+        .record_failure("b", "password", 40)
+        .await
+        .expect("record");
+    store
+        .record_failure("a", "passkey", 50)
+        .await
+        .expect("record");
+
+    assert_eq!(
+        store
+            .factor_failures_since("password", 0)
+            .await
+            .expect("count"),
+        2
+    );
+    assert_eq!(
+        store
+            .factor_failures_since("password", 10)
+            .await
+            .expect("count"),
+        1
+    );
+    assert_eq!(
+        store.last_factor_failure("password").await.expect("last"),
+        Some(40)
+    );
 }
 
 #[tokio::test]

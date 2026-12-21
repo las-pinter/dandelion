@@ -1,7 +1,7 @@
 //! herdr-core framed attach: handshake, frame relay and CREDIT flow control.
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -53,9 +53,12 @@ pub(crate) async fn attach(
 
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let read = timeout(CALL_TIMEOUT, reader.read_line(&mut line))
-        .await
-        .map_err(|_| TerminalError::Timeout)??;
+    let read = timeout(
+        CALL_TIMEOUT,
+        crate::util::read_bounded_line(&mut reader, &mut line),
+    )
+    .await
+    .map_err(|_| TerminalError::Timeout)??;
     if read == 0 {
         return Err(TerminalError::Protocol(
             "core closed the connection during the framed hello".into(),
@@ -92,34 +95,7 @@ pub(crate) async fn attach(
     write_frame(&mut stream, frame).await?;
 
     let mut decoder = FrameDecoder::new();
-    let mut buffer = [0_u8; 8192];
-    let result: AttachResult = loop {
-        let read = timeout(CALL_TIMEOUT, stream.read(&mut buffer))
-            .await
-            .map_err(|_| TerminalError::Timeout)??;
-        if read == 0 {
-            return Err(TerminalError::Protocol(
-                "core closed the connection before answering terminal.attach".into(),
-            ));
-        }
-        decoder.push(&buffer[..read]);
-        let mut completed = None;
-        while let Some(frame) = decoder.next_frame()? {
-            if frame.channel != CONTROL_CHANNEL || frame.kind != FrameKind::Data {
-                continue;
-            }
-            let payload = String::from_utf8(frame.payload)
-                .map_err(|error| TerminalError::Protocol(error.to_string()))?;
-            if let Incoming::Response(response) = jsonrpc::parse_line(&payload)? {
-                let value = response.into_result()?;
-                completed = Some(serde_json::from_value(value)?);
-                break;
-            }
-        }
-        if let Some(result) = completed {
-            break result;
-        }
-    };
+    let result = read_attach_reply(&mut stream, &mut decoder, CALL_TIMEOUT).await?;
 
     let (event_sender, event_receiver) = mpsc::channel(EVENT_CAPACITY);
     // The stream is the terminal's own screen at its own size: the core never
@@ -129,7 +105,7 @@ pub(crate) async fn attach(
         let _ = event_sender.try_send(Ok(AttachEvent::Resized(size)));
     }
     let (command_sender, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
-    tokio::spawn(run_stream(
+    tokio::spawn(relay(
         stream,
         decoder,
         result.channel,
@@ -137,6 +113,63 @@ pub(crate) async fn attach(
         command_receiver,
     ));
     Ok(AttachSession::new(event_receiver, command_sender))
+}
+
+/// Waits for the `terminal.attach` reply, within `deadline` overall.
+///
+/// The deadline covers the whole wait, not each read, so a core that keeps
+/// sending frames other than the reply cannot hold the handshake open. Frames
+/// buffered after the reply stay in `decoder` for the relay.
+async fn read_attach_reply<S>(
+    stream: &mut S,
+    decoder: &mut FrameDecoder,
+    deadline: std::time::Duration,
+) -> Result<AttachResult, TerminalError>
+where
+    S: AsyncRead + Unpin,
+{
+    let wait = async {
+        let mut buffer = [0_u8; 8192];
+        loop {
+            let read = stream.read(&mut buffer).await?;
+            if read == 0 {
+                return Err(TerminalError::Protocol(
+                    "core closed the connection before answering terminal.attach".into(),
+                ));
+            }
+            decoder.push(&buffer[..read]);
+            while let Some(frame) = decoder.next_frame()? {
+                if frame.channel != CONTROL_CHANNEL || frame.kind != FrameKind::Data {
+                    continue;
+                }
+                let payload = String::from_utf8(frame.payload)
+                    .map_err(|error| TerminalError::Protocol(error.to_string()))?;
+                if let Incoming::Response(response) = jsonrpc::parse_line(&payload)? {
+                    return Ok(serde_json::from_value(response.into_result()?)?);
+                }
+            }
+        }
+    };
+    timeout(deadline, wait)
+        .await
+        .map_err(|_| TerminalError::Timeout)?
+}
+
+/// Runs the relay and hands a failure to the consumer as an `Err` event, so the
+/// session ends with a reason rather than a bare end of stream.
+pub(crate) async fn relay<S>(
+    stream: S,
+    decoder: FrameDecoder,
+    channel: u32,
+    events: mpsc::Sender<Result<AttachEvent, TerminalError>>,
+    commands: mpsc::Receiver<AttachCommand>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let failures = events.clone();
+    if let Err(error) = run_stream(stream, decoder, channel, events, commands).await {
+        let _ = failures.send(Err(error)).await;
+    }
 }
 
 /// Relays frames between the core and the session channels.
@@ -255,162 +288,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::UnixStream;
-    use tokio::sync::mpsc;
-    use tokio::time::timeout;
-
-    use super::super::wire::Terminal;
-    use super::{observer_size, run_stream};
-    use crate::frame::{Frame, FrameDecoder, FrameKind};
-    use crate::model::TerminalSize;
-    use crate::stream::{AttachCommand, AttachEvent};
-
-    #[test]
-    fn an_observer_learns_the_terminal_size() {
-        use serde_json::json;
-
-        let terminal: Terminal =
-            serde_json::from_value(json!({"address": "t7", "cols": 158, "rows": 73}))
-                .expect("terminal");
-        assert_eq!(observer_size(&terminal), Some(TerminalSize::new(158, 73)));
-
-        let silent: Terminal = serde_json::from_value(json!({"address": "t7"})).expect("terminal");
-        assert_eq!(observer_size(&silent), None);
-    }
-
-    async fn read_frame(stream: &mut UnixStream) -> Frame {
-        let mut header = [0_u8; 9];
-        stream.read_exact(&mut header).await.expect("header");
-        let length = u32::from_le_bytes([header[5], header[6], header[7], header[8]]) as usize;
-        let mut payload = vec![0_u8; length];
-        stream.read_exact(&mut payload).await.expect("payload");
-        Frame {
-            channel: u32::from_le_bytes([header[0], header[1], header[2], header[3]]),
-            kind: FrameKind::from_byte(header[4]),
-            payload,
-        }
-    }
-
-    async fn write_frame(stream: &mut UnixStream, frame: Frame) {
-        stream
-            .write_all(&frame.encode().expect("encode"))
-            .await
-            .expect("write");
-    }
-
-    #[tokio::test]
-    async fn data_is_forwarded_and_credited() {
-        let (client, mut core) = UnixStream::pair().expect("pair");
-        let (events, mut received) = mpsc::channel(8);
-        let (commands, command_receiver) = mpsc::channel(8);
-        let task = tokio::spawn(run_stream(
-            client,
-            FrameDecoder::new(),
-            7,
-            events,
-            command_receiver,
-        ));
-
-        write_frame(&mut core, Frame::data(7, b"hello".to_vec())).await;
-        let event = timeout(Duration::from_secs(2), received.recv())
-            .await
-            .expect("timeout")
-            .expect("event");
-        assert_eq!(event.expect("ok"), AttachEvent::Data(b"hello".to_vec()));
-
-        let credit = timeout(Duration::from_secs(2), read_frame(&mut core))
-            .await
-            .expect("credit timeout");
-        assert_eq!(credit.kind, FrameKind::Credit);
-        assert_eq!(credit.credit_bytes(), Some(5));
-
-        drop(commands);
-        assert!(
-            timeout(Duration::from_secs(2), task)
-                .await
-                .expect("task")
-                .is_ok()
-        );
-    }
-
-    #[tokio::test]
-    async fn frames_buffered_by_the_handshake_are_delivered_first() {
-        let (client, mut core) = UnixStream::pair().expect("pair");
-        let mut decoder = FrameDecoder::new();
-        decoder.push(&Frame::data(5, b"early".to_vec()).encode().expect("encode"));
-        let (events, mut received) = mpsc::channel(8);
-        let (commands, command_receiver) = mpsc::channel(8);
-        let task = tokio::spawn(run_stream(client, decoder, 5, events, command_receiver));
-
-        let event = timeout(Duration::from_secs(2), received.recv())
-            .await
-            .expect("timeout")
-            .expect("event")
-            .expect("ok");
-        assert_eq!(event, AttachEvent::Data(b"early".to_vec()));
-
-        let credit = timeout(Duration::from_secs(2), read_frame(&mut core))
-            .await
-            .expect("credit timeout");
-        assert_eq!(credit.credit_bytes(), Some(5));
-
-        drop(commands);
-        assert!(
-            timeout(Duration::from_secs(2), task)
-                .await
-                .expect("task")
-                .is_ok()
-        );
-    }
-
-    #[tokio::test]
-    async fn resize_and_close_are_reported_and_input_is_forwarded() {
-        let (client, mut core) = UnixStream::pair().expect("pair");
-        let (events, mut received) = mpsc::channel(8);
-        let (commands, command_receiver) = mpsc::channel(8);
-        let task = tokio::spawn(run_stream(
-            client,
-            FrameDecoder::new(),
-            3,
-            events,
-            command_receiver,
-        ));
-
-        write_frame(&mut core, Frame::resize(3, TerminalSize::new(100, 30))).await;
-        let event = timeout(Duration::from_secs(2), received.recv())
-            .await
-            .expect("timeout")
-            .expect("event")
-            .expect("ok");
-        assert_eq!(event, AttachEvent::Resized(TerminalSize::new(100, 30)));
-
-        commands
-            .send(AttachCommand::Input(b"typed".to_vec()))
-            .await
-            .expect("send input");
-        let input = timeout(Duration::from_secs(2), read_frame(&mut core))
-            .await
-            .expect("input timeout");
-        assert_eq!(input.channel, 3);
-        assert_eq!(input.kind, FrameKind::Data);
-        assert_eq!(input.payload, b"typed");
-
-        write_frame(&mut core, Frame::close(3)).await;
-        let event = timeout(Duration::from_secs(2), received.recv())
-            .await
-            .expect("timeout")
-            .expect("event")
-            .expect("ok");
-        assert_eq!(event, AttachEvent::Closed { reason: None });
-        assert!(
-            timeout(Duration::from_secs(2), task)
-                .await
-                .expect("task")
-                .is_ok()
-        );
-    }
-}
+mod tests;

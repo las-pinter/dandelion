@@ -16,6 +16,18 @@ export interface XtermPaneProps {
   readOnly?: boolean
   /** Called when the socket ends without ever opening, with the server's reason. */
   onClosedWithoutOpen?: (reason?: string) => void
+  /**
+   * Reopen a socket that closes after it opened, with a growing pause. Only
+   * for a stream that outlives its socket (an agent's screen); a local shell
+   * ends with its socket.
+   */
+  reconnect?: boolean
+  /**
+   * The smallest font, in px, a read-only pane shrinks to while it fits the
+   * stream's columns. Columns that still do not fit are reached by scrolling
+   * the pane sideways. Changing it refits without reopening the socket.
+   */
+  minFontSize?: number
 }
 
 /** Reads the theme colors xterm cannot inherit from CSS. */
@@ -36,17 +48,25 @@ function themeOf(element: HTMLElement) {
  *
  * xterm loads on demand. Binary frames are raw terminal bytes in both
  * directions; the pane asks the server for a size on connect and on every
- * resize, unless it is read-only. A text frame the server sends before a
- * failed open is kept as the reason. Unmounting only closes the socket.
+ * resize, unless it is read-only. The server's last text frame is kept as the
+ * reason a socket stopped: a socket that never opened reports it to the
+ * parent, a later close writes it into the terminal and, with `reconnect`,
+ * opens a new socket after a pause. Unmounting only closes the socket.
  */
 export function XtermPane({
   url,
   active = true,
   readOnly = false,
   onClosedWithoutOpen,
+  reconnect = false,
+  minFontSize = MIN_FONT_SIZE,
 }: XtermPaneProps) {
   const host = useRef<HTMLDivElement>(null)
   const fitter = useRef<FitAddon | null>(null)
+  // Read at every fit, so a new floor needs no new socket; `refit` applies it
+  // to the stream's size as soon as it changes.
+  const floor = useRef(minFontSize)
+  const refit = useRef<(() => void) | null>(null)
   // The callback is read through a ref: a parent that re-renders (typing in
   // its prompt box does) passes a new function each time, and that must not
   // reopen the socket and repaint the terminal.
@@ -65,8 +85,7 @@ export function XtermPane({
     let observer: ResizeObserver | null = null
     let themeWatch: MutationObserver | null = null
     let input: { dispose: () => void } | null = null
-    let opened = false
-    let failure: string | undefined
+    let retry: ReturnType<typeof setTimeout> | undefined
     // A read-only pane follows the stream's own terminal size; this is it.
     let source: { cols: number; rows: number } | null = null
     let follow = true
@@ -106,10 +125,10 @@ export function XtermPane({
 
       // The observe stream is the agent's own screen, drawn for the agent's
       // own width: cursor addressing only lands correctly at that size. Scale
-      // the font so those columns fit the pane (never below a readable size;
-      // any remaining columns fall outside the view), then keep the live
-      // bottom in view instead of squeezing rows into a height that cannot
-      // hold them.
+      // the font so those columns fit the pane (never below the floor; the
+      // remaining columns are reached by scrolling sideways), then keep the
+      // live bottom in view instead of squeezing rows into a height that
+      // cannot hold them.
       const adopt = (cols: number, rows: number) => {
         if (cols <= 0 || rows <= 0) return
         source = { cols, rows }
@@ -120,50 +139,93 @@ export function XtermPane({
           if (!proposed || proposed.cols === cols) break
           // Columns per font size are inverse proportional: a smaller font
           // fits more of them.
-          // Below this the glyphs are unreadable, so the pane keeps the text
-          // legible and lets the right-hand columns fall outside the view.
-          fontSize = Math.min(24, Math.max(8, (fontSize * proposed.cols) / Math.max(1, cols)))
+          fontSize = Math.min(
+            24,
+            Math.max(floor.current, (fontSize * proposed.cols) / Math.max(1, cols)),
+          )
         }
         view.options.fontSize = fontSize
         if (view.cols !== cols || view.rows !== rows) view.resize(cols, rows)
         pin()
       }
+      refit.current = () => {
+        if (source) adopt(source.cols, source.rows)
+      }
 
-      const ws = new WebSocket(url)
-      socket = ws
-      ws.binaryType = 'arraybuffer'
+      let everOpened = false
+      let retries = 0
 
-      ws.addEventListener('open', () => {
-        if (disposed) return
-        opened = true
-        if (!readOnly) ws.send(resizeMessage(view.cols, view.rows))
-      })
-      ws.addEventListener('message', (event) => {
-        if (disposed) return
-        if (event.data instanceof ArrayBuffer) {
-          view.write(new Uint8Array(event.data), pin)
-          return
-        }
-        if (typeof event.data !== 'string') return
-        const frame = parseFrame(event.data)
-        if (!frame) return
-        if (frame.type === 'error') failure = frame.message ?? failure
-        if (frame.type === 'closed') failure = frame.reason ?? failure
-        if (frame.type === 'resized' && readOnly && frame.cols && frame.rows) {
-          adopt(frame.cols, frame.rows)
-        }
-      })
-      ws.addEventListener('close', () => {
-        if (!opened) {
-          notify?.(failure)
-          return
-        }
-        if (!disposed) view.write('\r\n[connection closed]\r\n')
-      })
+      const connect = () => {
+        const ws = new WebSocket(url)
+        socket = ws
+        ws.binaryType = 'arraybuffer'
+        let opened = false
+        let openedAt = 0
+        // Why this socket stopped, from the server's last text frame.
+        let failure: string | undefined
+        // The server answered with a refusal: it is up and will not attach.
+        let refused = false
+
+        ws.addEventListener('open', () => {
+          if (disposed) return
+          opened = true
+          openedAt = Date.now()
+          // A reconnected stream repaints the whole screen; clear the old one
+          // so the two do not overlap.
+          if (everOpened) view.reset()
+          everOpened = true
+          if (!readOnly) ws.send(resizeMessage(view.cols, view.rows))
+        })
+        ws.addEventListener('message', (event) => {
+          if (disposed) return
+          if (event.data instanceof ArrayBuffer) {
+            view.write(new Uint8Array(event.data), pin)
+            return
+          }
+          if (typeof event.data !== 'string') return
+          const frame = parseFrame(event.data)
+          if (!frame) return
+          if (frame.type === 'error') {
+            failure = frame.message ?? failure
+            refused = true
+          }
+          if (frame.type === 'closed') failure = frame.reason ?? failure
+          if (frame.type === 'resized' && readOnly && frame.cols && frame.rows) {
+            adopt(frame.cols, frame.rows)
+          }
+        })
+        ws.addEventListener('close', () => {
+          if (!everOpened) {
+            notify?.(failure)
+            return
+          }
+          if (disposed) return
+          if (!reconnect) {
+            view.write(`\r\n${closeNote('connection closed', failure)}\r\n`)
+            return
+          }
+          // A retry the server refused will not succeed on its own: stop and
+          // say why. Anything else (a dropped network, a restart) is retried.
+          if (!opened && refused) {
+            view.write(`\r\n${closeNote('reconnect failed', failure)}\r\n`)
+            return
+          }
+          // Only a socket that stayed up a while starts the pause over; one
+          // that opens and dies at once keeps the pause growing.
+          if (opened && Date.now() - openedAt >= STABLE_MS) retries = 0
+          const delay = Math.min(MAX_RETRY_MS, 1000 * 2 ** retries)
+          retries += 1
+          if (opened) view.write(`\r\n${closeNote('connection closed', failure)}\r\n`)
+          view.write(`[reconnecting in ${Math.round(delay / 1000)} s]\r\n`)
+          retry = setTimeout(connect, delay)
+        })
+      }
+
+      connect()
 
       if (!readOnly) {
         input = view.onData((data) => {
-          if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data))
+          if (socket?.readyState === WebSocket.OPEN) socket.send(new TextEncoder().encode(data))
         })
       }
 
@@ -174,8 +236,8 @@ export function XtermPane({
           return
         }
         fit.fit()
-        if (readOnly || ws.readyState !== WebSocket.OPEN) return
-        ws.send(resizeMessage(view.cols, view.rows))
+        if (readOnly || socket?.readyState !== WebSocket.OPEN) return
+        socket.send(resizeMessage(view.cols, view.rows))
       })
       observer.observe(element)
 
@@ -197,6 +259,7 @@ export function XtermPane({
     return () => {
       disposed = true
       clearTimeout(timer)
+      clearTimeout(retry)
       element.removeEventListener('scroll', onScroll)
       observer?.disconnect()
       themeWatch?.disconnect()
@@ -204,20 +267,41 @@ export function XtermPane({
       socket?.close()
       terminal?.dispose()
       fitter.current = null
+      refit.current = null
     }
-  }, [url, readOnly])
+  }, [url, readOnly, reconnect])
 
   useEffect(() => {
     if (active) fitter.current?.fit()
   }, [active])
 
+  useEffect(() => {
+    floor.current = minFontSize
+    refit.current?.()
+  }, [minFontSize])
+
   return (
     <div
       ref={host}
-      className={readOnly ? 'h-full w-full overflow-auto' : 'h-full w-full'}
+      // xterm paints its background only one pane wide; columns reached by
+      // scrolling sideways take the host's, which is the same token.
+      className={readOnly ? 'h-full w-full overflow-auto bg-background' : 'h-full w-full'}
       data-testid="xterm-pane"
     />
   )
+}
+
+/** Below this the glyphs are unreadable even on a large screen. */
+const MIN_FONT_SIZE = 8
+
+/** The longest wait between two reconnect attempts. */
+const MAX_RETRY_MS = 30_000
+/** How long a socket must stay open before the reconnect pause starts over. */
+const STABLE_MS = 10_000
+
+/** A status line written into the terminal, with the server's reason if any. */
+function closeNote(what: string, reason?: string): string {
+  return reason ? `[${what}: ${reason}]` : `[${what}]`
 }
 
 /** One of the server's text frames: a size, or why the stream stopped. */
